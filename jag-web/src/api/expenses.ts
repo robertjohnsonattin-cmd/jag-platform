@@ -31,6 +31,7 @@ export const expensesApi = {
     amount: number
     currency: string
     amount_ttd: number
+    fx_rate_used?: number
     payment_method: string
     category: string
     notes?: string

@@ -9,6 +9,7 @@ import { expensesApi } from '../api/expenses'
 import { fmtTTD, fmtDate, entityName } from '../lib/entities'
 import type { FinTransaction, Investment } from '../types/finance'
 import type { Expense } from '../types/expenses'
+import TodayPanel from '../components/home/TodayPanel'
 
 const CONSOLIDATED = '00000000-0000-0000-0000-000000000000'
 
@@ -95,8 +96,6 @@ export default function Dashboard() {
     return acc
   }, {})
 
-  const today = new Date().toLocaleDateString('en-TT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
-
   const totalPropertyValue = properties.reduce((s, p) => s + parseFloat(p.current_valuation ?? '0'), 0)
   const totalImsAssets     = parseFloat(String(imsValuation?.summary.total_asset_value ?? 0))
   const totalImsStock      = parseFloat(String(imsValuation?.summary.total_stock_value ?? 0))
@@ -113,10 +112,9 @@ export default function Dashboard() {
 
   return (
     <div>
-      <div className="flex items-baseline justify-between mb-8">
-        <h1 className="text-2xl font-semibold">{t('dashboard.title')}</h1>
-        <p className="text-sm text-slate-500">{today}</p>
-      </div>
+      <TodayPanel />
+
+      <h2 className="text-xs font-semibold uppercase tracking-widest text-slate-500 mb-3">{t('today.overview', 'At a glance')}</h2>
 
       {/* Operational KPI strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 mb-6">
@@ -331,7 +329,7 @@ function StatCard({ label, value, sub, accent, onClick }: {
   return (
     <Tag
       onClick={onClick}
-      className={`text-left bg-slate-800 rounded-lg p-5 border-l-4 ${border} ${onClick ? 'hover:bg-slate-750 cursor-pointer transition-colors w-full' : ''}`}
+      className={`text-left bg-slate-800/70 rounded-2xl p-5 border-l-4 ${border} ${onClick ? 'hover:bg-slate-750 cursor-pointer transition-colors w-full' : ''}`}
     >
       <p className="text-xs text-slate-400 uppercase tracking-wide mb-1">{label}</p>
       <p className="text-xl font-semibold font-mono">{value}</p>
@@ -361,7 +359,7 @@ function AssetRow({ label, value, sub, onClick }: {
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="bg-slate-800 rounded-lg border border-slate-700 p-4">
+    <div className="bg-slate-800/70 rounded-2xl border border-slate-700/70 p-4 md:p-5">
       <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-widest mb-4">{title}</h2>
       {children}
     </div>
@@ -400,7 +398,7 @@ function OpsCard({ label, value, sub, status, onClick }: {
   return (
     <button
       onClick={onClick}
-      className={`text-left bg-slate-800 rounded-lg p-4 border-l-4 ${border} hover:bg-slate-750 transition-colors w-full`}
+      className={`text-left bg-slate-800/70 rounded-2xl p-4 border-l-4 ${border} hover:bg-slate-750 transition-colors w-full`}
     >
       <p className="text-xs text-slate-400 uppercase tracking-wide mb-1">{label}</p>
       <p className={`text-2xl font-semibold font-mono ${numColor}`}>{value}</p>

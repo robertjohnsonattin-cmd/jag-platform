@@ -20,7 +20,8 @@ context small. Splitting happened 2026-07-27; nothing was deleted, only moved.
 | Touch uploads, presigned URLs, or streamed assets | `docs/rules/storage-minio.md` |
 | Touch investments, insurance, net worth, doc extraction | `docs/rules/finance.md` |
 | Touch leases, tenants, receipts, the tenancy chain | `docs/rules/properties.md` |
-| Build any React component | `docs/rules/frontend.md` |
+| Build any React component | `docs/rules/frontend.md` (theme tokens, `lib/modules.ts` registry, `localISODate`, phone patterns) |
+| Rethink UX / ease of data entry, or wonder why the shell looks the way it does | `docs/ux-review-2026-10.md` |
 | Write a new API route | `docs/rules/api-conventions.md` |
 | Touch GPS / trackers / VMS | `docs/rules/vehicles-gps.md` |
 | Touch Lifestyle, Biometrics, medical records, AI coach | `docs/rules/health-medical.md` |
@@ -73,7 +74,7 @@ duplicate or broken work. When in doubt, read the file — it costs one tool cal
 | Web server | Caddy + Let's Encrypt + Cloudflare DNS-01 wildcard certs |
 | Auth | Keycloak 26.x (self-hosted), realm: `jag`, client: `jag-api` |
 | Object storage | MinIO (self-hosted) |
-| Frontend | React 18 + TypeScript + Vite + TailwindCSS + React Query + Keycloak JS adapter + react-i18next (en / zh-CN) + Recharts (charts, added session 48) |
+| Frontend | React 18 + TypeScript + Vite + TailwindCSS + React Query + Keycloak JS adapter + react-i18next (en / zh-CN) + Recharts (charts, added session 48) + lucide-react icons + Inter (self-hosted via @fontsource, 2026-10-21) |
 | AI | Ollama on main Windows workstation (NOT Dell Inspiron) |
 | Observability | Loki + Grafana, 14-day retention, structured JSON logs |
 | Migrations | node-pg-migrate on all five databases |
@@ -283,6 +284,8 @@ Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELO
 - **Unit listing content** — IN PROGRESS: 25 units all VACANT; Apt C1 (45 Eleventh Street) fully listed 2026-07-06 as the first real end-to-end listing (photos, description, rent, utilities, public booking link) — see "Tenancy listing pipeline" below for the infra work this uncovered. Remaining 24 units still need photos/descriptions/rent/utilities filled in manually. Since session 52 the whole backlog is visible in one screen at **Properties → Portfolio → Units** (filter "needs listing content only"), with the same Listing button — no longer property-by-property.
 
 - **Money Manager reconciliation import** — IN PROGRESS (2026-08-01): the "second Excel report" is identified — `Extracted_Assorted_Bills_Analysis Final Master.xlsx`, a ~1,270-row itemized extraction of the `Assorted Bills_N.pdf` scan backlog. MM Excel (`Money Manager_7-31-26.xlsx`, 5,933 rows, 2008–2026) vs Bills sheet matched/deduped down to a working file `...(deduped3).xlsx` (1,076 rows); 427 rows confirmed already in MM, ~649 rows (~$2.07M TTD) still candidate net-new, not yet resolved — see `docs/CHANGELOG.md` for full method and open questions (trip-itemization aggregation pattern, two unresolved same-day/same-vendor near-dupes). **Bank statements not yet added** — Robert to drop them in `C:\Users\rober\Desktop\Bills\` (or specify location) before the three-way merge can finish. `scripts/mm-import/` still not built — no fin_transactions writes yet, everything so far is Excel-only staging. 54 existing Scotia rows will be enriched not duplicated; RBC eSavings (`ffa985f6`, last4 3841, $53,755.57 TTD opening balance) and RBC Rewards Visa Platinum (`077b8014`, last4 0512) accounts already created in JAG; Cash account still needs creating.
+
+- **UX / ease-of-entry pass — DEPLOYED 2026-10-21** (frontend only, Robert signed off; not yet committed — deployed with `--no-commit`): new shell, Ctrl+K search, Quick Expense / Quick Rent, "Needs you" home, phone bottom bar, PWA. Pre-deploy testing used mock data only — watch the first live Quick Expense / Quick Rent saves. Also check pre-existing **non-TTD expenses**: the old form booked `amount_ttd = amount` (no FX conversion). Detail + next steps: `docs/ux-review-2026-10.md`.
 
 - **Finance → Transactions needs free-text search** — noted 2026-08-01 during the Money Manager reconciliation work above: `TransactionsPanel.tsx` already has date-range/category/entity filters against `fin_transactions`, but no text search on `merchant_name`/`description`/`notes`. Worth adding once the reconciled data actually lands in the table — a filtered-but-unsearchable multi-thousand-row transaction list is of limited use.
 

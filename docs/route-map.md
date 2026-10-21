@@ -25,6 +25,27 @@
 | 11 | JAG Entertainment (BAR + Members Club) | **DONE** |
 | 12 | DragonBridge, remaining modules | **DONE** |
 
+### UX / ease-of-entry pass (2026-10-21)
+
+Full rationale, benchmark and next steps: **`docs/ux-review-2026-10.md`**. Frontend only — no API or schema changes.
+
+| Piece | File | Notes |
+|---|---|---|
+| Module registry | `lib/modules.ts` | `MODULES` (path, nav label key, icon, group) drives sidebar, phone drawer **and** the Ctrl+K palette. `SECTIONS` = deep-linkable sub-tabs for the palette — only add pages that honour `?tab=` (Properties, Finance). **A new module needs a row here** as well as its `<Route>` in `App.tsx`. |
+| App shell | `layout/AppShell.tsx` | Grouped icon sidebar (collapsible rail, ★ pin-to-top stored in localStorage `jag.nav.pins`), desktop top bar (search + gold **New** + bell), phone bottom tab bar (Home · Properties · **+** · Finance · Menu) + drawer. Wraps everything in `QuickActionsProvider`. |
+| Quick actions | `components/quick/QuickActions.tsx`, `context.ts`, `types.ts` | Provider renders the sheets/palette; `useQuickActions()` (from `context.ts`) opens them from anywhere. `NEW_ITEMS` (in `types.ts`) is the "+ New" menu and the palette's Add section. Keys: `Ctrl/⌘+K` or `/` search, `E` expense, `R` rent, `N` new. `/…?quick=expense\|rent\|search` opens one (PWA shortcuts). |
+| Quick Expense | `components/quick/QuickExpenseDialog.tsx` | Create → submit → approve-and-post in one press (Owner). GL debit remembered per entity+category, credit per entity+payment method (`jag.quick.gl.*`); first-time guesses shown expanded with a warning. **Distinct from** the full form in `pages/Expenses.tsx` (still needed to link insurance policies / properties / family members), reachable via "Full form" → `/expenses?new=1`. |
+| Quick Rent | `components/quick/QuickRentDialog.tsx` | Records UPCOMING/REMINDER_SENT/LATE periods only. OCR-flagged and PARTIAL periods deep-link to `?tab=rent&focus=` — never confirmed blind. Sends the WhatsApp receipt (same endpoint as the Rent tab). |
+| Command palette | `components/quick/CommandPalette.tsx` | Modules + sections + actions; recents in `jag.palette.recent`. |
+| Today panel | `components/home/TodayPanel.tsx` | Top of Home: greeting, Expense/Rent/Find tiles, **Needs you** queue (OCR slips, LATE rent, PENDING WA approvals, P1/P2 OPEN tickets, SUBMITTED + DRAFT expenses, leases ≤60d, expiring insurance). Each source is optional; a failed query just adds no rows. |
+| Bottom-sheet primitives | `components/quick/Sheet.tsx` | `Sheet` (bottom sheet on phone, centred card on desktop), `Chip`, `FieldLabel`, `inputCls`. |
+| Prefs + local date | `lib/prefs.ts` | `getPref/setPref` (try/catch-wrapped localStorage, `jag.` prefix — UI conveniences only, never business data), `byUsage/bumpUsage`, `localISODate()`. |
+| Lazy pages | `App.tsx` + `lib/lazyPage.ts` | Every page except Dashboard is a lazy chunk (first-load JS 2.7 MB → 643 KB). `lazyPage` reloads once if a chunk 404s after a deploy. |
+| PWA manifest | `public/manifest.webmanifest` + `index.html` | Installable to the Android home screen, standalone, long-press shortcuts. No service worker (deliberate — no offline caching of authed data). |
+| Finance deep links | `pages/Finance.tsx` | `?tab=<id>` now honoured (was local state only). Properties and Finance tab clicks write `?tab=` (replace) so a repeat deep link to the same tab still changes the URL. |
+
+**Naming collisions:** "Quick Expense" ≠ the mobile app's expense form (`jag-mobile/app/expense-form.tsx`) ≠ the full Expenses form. "Today"/"Needs you" ≠ the notification bell (bell = event history; Today = current state, derived on every load). "Rent" quick entry ≠ the Rent tab (narrower by design, see above).
+
 ### Frontend gap-audit pages (session 26 — backend existed, UI was missing)
 
 | Page / feature | File | Notes |

@@ -1,34 +1,39 @@
+import { Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AuthProvider, useAuth } from './auth/AuthProvider'
 import AppShell from './layout/AppShell'
 import Dashboard from './pages/Dashboard'
-import Finance from './pages/Finance'
-import Ledger from './pages/Ledger'
-import Properties from './pages/Properties'
-import Expenses from './pages/Expenses'
-import Jabco from './pages/JABCO'
-import Inventory from './pages/Inventory'
-import Purchasing from './pages/Purchasing'
-import CRM from './pages/CRM'
-import Entertainment from './pages/Entertainment'
-import DragonBridge from './pages/DragonBridge'
-import NLCB from './pages/NLCB'
-import DocVault from './pages/DocVault'
-import Succession from './pages/Succession'
-import Family from './pages/Family'
-import Ownership from './pages/Ownership'
-import BrianAdmin from './pages/BrianAdmin'
-import BrianPortal from './pages/BrianPortal'
-import Lifestyle from './pages/Lifestyle'
-import Fitness from './pages/Fitness'
-import Reports from './pages/Reports'
-import Export from './pages/Export'
-import HR from './pages/HR'
-import PublicBooking from './pages/PublicBooking'
-import PublicSchedule from './pages/PublicSchedule'
-import PublicApply from './pages/PublicApply'
-import PublicLeaseCopy from './pages/PublicLeaseCopy'
+import { lazyPage } from './lib/lazyPage'
+
+// Every page except Home is its own chunk (was one 2.7 MB bundle, painful on a
+// phone's first open). Dashboard stays eager since it is the landing page.
+const Finance = lazyPage(() => import('./pages/Finance'))
+const Ledger = lazyPage(() => import('./pages/Ledger'))
+const Properties = lazyPage(() => import('./pages/Properties'))
+const Expenses = lazyPage(() => import('./pages/Expenses'))
+const Jabco = lazyPage(() => import('./pages/JABCO'))
+const Inventory = lazyPage(() => import('./pages/Inventory'))
+const Purchasing = lazyPage(() => import('./pages/Purchasing'))
+const CRM = lazyPage(() => import('./pages/CRM'))
+const Entertainment = lazyPage(() => import('./pages/Entertainment'))
+const DragonBridge = lazyPage(() => import('./pages/DragonBridge'))
+const NLCB = lazyPage(() => import('./pages/NLCB'))
+const DocVault = lazyPage(() => import('./pages/DocVault'))
+const Succession = lazyPage(() => import('./pages/Succession'))
+const Family = lazyPage(() => import('./pages/Family'))
+const Ownership = lazyPage(() => import('./pages/Ownership'))
+const BrianAdmin = lazyPage(() => import('./pages/BrianAdmin'))
+const BrianPortal = lazyPage(() => import('./pages/BrianPortal'))
+const Lifestyle = lazyPage(() => import('./pages/Lifestyle'))
+const Fitness = lazyPage(() => import('./pages/Fitness'))
+const Reports = lazyPage(() => import('./pages/Reports'))
+const Export = lazyPage(() => import('./pages/Export'))
+const HR = lazyPage(() => import('./pages/HR'))
+const PublicBooking = lazyPage(() => import('./pages/PublicBooking'))
+const PublicSchedule = lazyPage(() => import('./pages/PublicSchedule'))
+const PublicApply = lazyPage(() => import('./pages/PublicApply'))
+const PublicLeaseCopy = lazyPage(() => import('./pages/PublicLeaseCopy'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -43,7 +48,9 @@ function AppRoutes() {
   if (isBrian) {
     return (
       <BrowserRouter>
-        <BrianPortal />
+        <Suspense fallback={null}>
+          <BrianPortal />
+        </Suspense>
       </BrowserRouter>
     )
   }
@@ -91,12 +98,14 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       {isPublicBooking ? (
         <BrowserRouter>
+          <Suspense fallback={null}>
           <Routes>
             <Route path="/book/:slug" element={<PublicBooking />} />
             <Route path="/schedule/:token" element={<PublicSchedule />} />
             <Route path="/apply/:token" element={<PublicApply />} />
             <Route path="/lease-copy/:token" element={<PublicLeaseCopy />} />
           </Routes>
+          </Suspense>
         </BrowserRouter>
       ) : (
         <AuthProvider>

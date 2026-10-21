@@ -112,7 +112,7 @@ function resolveTab(raw: string | null): TabId | null {
 
 export default function Properties() {
   const { t } = useTranslation()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const initialTab = searchParams.get('tab')
   const focusId = searchParams.get('focus')
   const startTab: TabId = resolveTab(initialTab) ?? 'properties'
@@ -134,9 +134,17 @@ export default function Properties() {
 
   const activeGroup = GROUPS.find(g => g.id === group)!
 
+  // Tab clicks write the URL too, so a later deep link to the *same* tab
+  // (Ctrl+K search, Today panel, notification bell) is still a URL change and
+  // the effect above fires. Replace, not push — tab hops aren't history.
+  const goTab = (id: TabId) => {
+    setTab(id)
+    setSearchParams({ tab: id }, { replace: true })
+  }
+
   const selectGroup = (g: GroupId) => {
     setGroup(g)
-    setTab(GROUPS.find(gr => gr.id === g)!.tabs[0].id)
+    goTab(GROUPS.find(gr => gr.id === g)!.tabs[0].id)
   }
 
   return (
@@ -165,7 +173,7 @@ export default function Properties() {
         {activeGroup.tabs.map(tb => (
           <button
             key={tb.id}
-            onClick={() => setTab(tb.id)}
+            onClick={() => goTab(tb.id)}
             className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px whitespace-nowrap ${
               tab === tb.id
                 ? 'border-blue-500 text-white'

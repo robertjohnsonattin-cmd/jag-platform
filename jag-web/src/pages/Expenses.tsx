@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { expensesApi } from '../api/expenses'
 import { glApi } from '../api/gl'
 import { imsApi } from '../api/ims'
@@ -10,6 +11,7 @@ import { familyApi } from '../api/family'
 import { fmtTTD, fmtDate, entityName, ENTITY_OPTIONS } from '../lib/entities'
 import type { Expense } from '../types/expenses'
 import ConfirmDeleteModal from '../components/ui/ConfirmDeleteModal'
+import { localISODate } from '../lib/prefs'
 
 const CATEGORIES = [
   'PERSONAL_EXPENSE','GROCERIES','DINING','TRANSPORT','FUEL',
@@ -66,7 +68,7 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
   const { t } = useTranslation()
   const [form, setForm] = useState({
     owner_entity_id: ENTITY_OPTIONS[0].id,
-    expense_date: new Date().toISOString().slice(0, 10),
+    expense_date: localISODate(),
     description: '',
     payee_name: '',
     amount: '',
@@ -112,6 +114,17 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
   const vehicles   = vehiclesData?.vehicles ?? []
   const properties = propertiesArr
 
+  // amount_ttd used to be sent as the raw amount whatever the currency, so a
+  // US$100 expense was booked (and GL-posted) as TT$100. Convert with the
+  // stored FX rate and record the rate used.
+  const { data: fxRates = [] } = useQuery({
+    queryKey: ['finance', 'fx-rates'],
+    queryFn: financeApi.getFxRates,
+    staleTime: 300_000,
+  })
+  const fxRate = form.currency === 'TTD' ? 1 : parseFloat(fxRates.find(f => f.currency === form.currency)?.rate_to_ttd ?? '')
+  const amountTtd = Math.round(Number(form.amount) * fxRate * 100) / 100
+
   const handleCategoryChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const cat = e.target.value
     setForm(f => ({ ...f, category: cat }))
@@ -137,7 +150,8 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
       payee_name: form.payee_name || undefined,
       amount: Number(form.amount),
       currency: form.currency,
-      amount_ttd: Number(form.amount),
+      amount_ttd: amountTtd,
+      ...(form.currency !== 'TTD' ? { fx_rate_used: fxRate } : {}),
       payment_method: form.payment_method,
       category: form.category,
       notes: form.notes || undefined,
@@ -344,7 +358,7 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
           <button onClick={onClose} className="px-4 py-2 text-sm text-slate-400 hover:text-slate-200">{t('common.cancel')}</button>
           <button
             onClick={() => create()}
-            disabled={isPending || !form.description || !form.amount}
+            disabled={isPending || !form.description || !form.amount || !Number.isFinite(amountTtd)}
             className="px-4 py-2 text-sm bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg transition-colors"
           >
             {isPending ? t('common.saving') : t('expenses.saveDraft')}
@@ -645,7 +659,15 @@ export default function Expenses() {
   const [dateFrom, setDateFrom]           = useState('')
   const [dateTo, setDateTo]               = useState('')
   const [selected, setSelected]           = useState<Expense | null>(null)
-  const [showCreate, setShowCreate]       = useState(false)
+  // `/expenses?new=1` (Quick Expense's "Full form" link) opens straight into the form.
+  const [searchParams, setSearchParams]   = useSearchParams()
+  const [showCreate, setShowCreate]       = useState(() => searchParams.get('new') === '1')
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      setShowCreate(true)
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
   const [deletingExpense, setDeletingExpense] = useState<Expense | null>(null)
 
   const { data: expenses = [], isLoading } = useQuery({

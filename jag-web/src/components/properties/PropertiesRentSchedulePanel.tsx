@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { tenancyApi } from '../../api/tenancy'
 import { api } from '../../api/client'
 import AuthedImg from '../AuthedImg'
+import { localISODate } from '../../lib/prefs'
 
 const STATUS_COLORS: Record<string, string> = {
   UPCOMING:     'bg-slate-700 text-slate-300 border-slate-600',
@@ -34,7 +35,7 @@ export default function PropertiesRentSchedulePanel({ focusId }: { focusId?: str
   const [ocrOnly, setOcrOnly] = useState(false)
   const [payModal, setPayModal] = useState<Record<string, unknown> | null>(null)
   const focusHandled = useRef(false)
-  const [payForm, setPayForm] = useState({ paid_amount_ttd: '', paid_date: new Date().toISOString().slice(0,10), payment_method: 'BANK_TRANSFER', payment_reference: '', idempotency_key: crypto.randomUUID() })
+  const [payForm, setPayForm] = useState({ paid_amount_ttd: '', paid_date: localISODate(), payment_method: 'BANK_TRANSFER', payment_reference: '', idempotency_key: crypto.randomUUID() })
 
   const { data: schedule = [] } = useQuery({
     queryKey: ['rent-schedule', statusFilter, ocrOnly],
@@ -81,7 +82,7 @@ export default function PropertiesRentSchedulePanel({ focusId }: { focusId?: str
     setPayModal(rs)
     setPayForm({
       paid_amount_ttd: rs['ocr_extracted_amount_ttd'] != null ? String(rs['ocr_extracted_amount_ttd']) : String(rs['amount_due_ttd'] ?? ''),
-      paid_date: rs['ocr_extracted_date'] ? String(rs['ocr_extracted_date']).slice(0, 10) : new Date().toISOString().slice(0, 10),
+      paid_date: rs['ocr_extracted_date'] ? String(rs['ocr_extracted_date']).slice(0, 10) : localISODate(),
       payment_method: 'BANK_TRANSFER',
       payment_reference: '',
       idempotency_key: crypto.randomUUID(),

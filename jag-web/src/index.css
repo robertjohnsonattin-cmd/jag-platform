@@ -1,10 +1,113 @@
 @import "tailwindcss";
 
+/*
+ * JAG design tokens.
+ *
+ * The whole app is written against Tailwind's `slate-*` / `blue-*` scales
+ * (~25k lines of TSX). Rather than re-colour every file, the slate scale is
+ * redefined here as a deeper navy-tinted neutral, so every existing screen
+ * re-skins at once. `slate-750` did not exist in Tailwind at all — it was used
+ * as a hover colour in several places and silently did nothing; it's defined
+ * now. `gold-*` is the JAG brand accent (same navy/gold as the listing flyers)
+ * and is used sparingly: primary "New" action, active nav marker, logo mark.
+ *
+ * `font-mono` is used app-wide for money figures. It now maps to Inter with
+ * tabular figures — columns of numbers still align, but read like a modern
+ * finance app instead of a terminal.
+ */
+@theme {
+  --font-sans: "Inter Variable", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Inter Variable", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+
+  --color-slate-50:  #f6f8fc;
+  --color-slate-100: #eef2f9;
+  --color-slate-200: #dce3ef;
+  --color-slate-300: #b9c4d8;
+  --color-slate-400: #8d9ab3;
+  --color-slate-500: #66738f;
+  --color-slate-600: #3a4763;
+  --color-slate-700: #27314a;
+  --color-slate-750: #1e273d;
+  --color-slate-800: #161e31;
+  --color-slate-900: #0d1424;
+  --color-slate-950: #080d18;
+
+  --color-gold-200: #f7e6b8;
+  --color-gold-300: #f0d48a;
+  --color-gold-400: #e6bf5e;
+  --color-gold-500: #d4a53a;
+  --color-gold-600: #b5882a;
+  --color-gold-700: #8f6a21;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
 
+html, body {
+  background: var(--color-slate-900);
+}
+
 body {
   margin: 0;
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-gold-500) 35%, transparent);
+}
+
+/* Thin, quiet scrollbars — the default Windows ones are loud against navy. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-slate-700) transparent;
+}
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb {
+  background: var(--color-slate-700);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track { background: transparent; }
+
+/* Native date/number pickers render light-on-light without this. */
+input, select, textarea {
+  color-scheme: dark;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-gold-400);
+  outline-offset: 2px;
+}
+/* Fields already show their own focus border/ring. */
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none;
+}
+
+@keyframes jag-pop-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.jag-pop-in { animation: jag-pop-in 140ms ease-out; }
+
+@keyframes jag-sheet-up {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}
+.jag-sheet-up { animation: jag-sheet-up 200ms ease-out; }
+@media (min-width: 640px) {
+  .jag-sheet-up { animation: jag-pop-in 140ms ease-out; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jag-pop-in, .jag-sheet-up { animation: none; }
 }

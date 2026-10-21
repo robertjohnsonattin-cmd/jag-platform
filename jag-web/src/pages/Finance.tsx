@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import AccountsPanel from '../components/finance/AccountsPanel'
 import TransactionsPanel from '../components/finance/TransactionsPanel'
@@ -53,16 +54,37 @@ const TAB_TO_GROUP = new Map<TabId, GroupId>(
   GROUPS.flatMap(g => g.tabs.map(tb => [tb.id, g.id] as [TabId, GroupId])),
 )
 
+function resolveTab(raw: string | null): TabId | null {
+  return raw && TAB_TO_GROUP.has(raw as TabId) ? (raw as TabId) : null
+}
+
 export default function Finance() {
   const { t } = useTranslation()
-  const [tab, setTab] = useState<TabId>('accounts')
-  const [group, setGroup] = useState<GroupId>(TAB_TO_GROUP.get('accounts')!)
+  // `?tab=` deep links (Ctrl+K search, Today panel) — same pattern as Properties.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlTab = searchParams.get('tab')
+  const startTab: TabId = resolveTab(urlTab) ?? 'accounts'
+  const [tab, setTab] = useState<TabId>(startTab)
+  const [group, setGroup] = useState<GroupId>(TAB_TO_GROUP.get(startTab)!)
+
+  useEffect(() => {
+    const next = resolveTab(urlTab)
+    if (next) {
+      setTab(next)
+      setGroup(TAB_TO_GROUP.get(next)!)
+    }
+  }, [urlTab])
 
   const activeGroup = GROUPS.find(g => g.id === group)!
 
+  const goTab = (id: TabId) => {
+    setTab(id)
+    setSearchParams({ tab: id }, { replace: true })
+  }
+
   const selectGroup = (g: GroupId) => {
     setGroup(g)
-    setTab(GROUPS.find(gr => gr.id === g)!.tabs[0].id)
+    goTab(GROUPS.find(gr => gr.id === g)!.tabs[0].id)
   }
 
   return (
@@ -87,7 +109,7 @@ export default function Finance() {
         {activeGroup.tabs.map((tb) => (
           <button
             key={tb.id}
-            onClick={() => setTab(tb.id)}
+            onClick={() => goTab(tb.id)}
             className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px whitespace-nowrap ${
               tab === tb.id
                 ? 'border-blue-500 text-white'
