@@ -232,7 +232,9 @@
       "MAINTENANCE": "Maintenance",
       "SUBSCRIPTIONS": "Subscriptions",
       "TRANSPORT": "Transport",
-      "CLOTHING": "Clothing"
+      "CLOTHING": "Clothing",
+      "HARDWARE": "Hardware",
+      "LOAN_PAYMENT": "Loan payment"
     }
   },
   "finance": {
@@ -248,7 +250,8 @@
       "intercompany": "Intercompany",
       "netWorth": "Net Worth",
       "fxRates": "FX Rates",
-      "cards": "Cards"
+      "cards": "Cards",
+      "bankRules": "Rules"
     },
     "accounts": {
       "newAccount": "+ New Account",
@@ -3398,6 +3401,20 @@
       "journalHint": "Manual GL posting",
       "contact": "CRM contact or note",
       "contactHint": "Log a call or meeting"
+    },
+    "receipt": {
+      "scan": "Scan receipt",
+      "upload": "Choose photo",
+      "reading": "Reading receipt…",
+      "filled": "Filled in from the receipt — check and save",
+      "unclear": "Couldn’t read it clearly — fill in what’s missing",
+      "failed": "Reading failed — fill it in; the photo will still be saved",
+      "checkMedium": "Part of it was hard to read — check the amount and date.",
+      "size": "{{size}} to store (photo was {{orig}})",
+      "remove": "Remove photo",
+      "saved": "Receipt saved ({{size}}, shrunk from {{orig}})",
+      "attachFailed": "Receipt photo could not be attached — add it from Expenses.",
+      "notAttachable": "This photo format can’t be stored — the expense is saved without it."
     }
   },
   "today": {
@@ -3431,5 +3448,34 @@
     "showLess": "Show less",
     "showAll": "Show all {{count}}",
     "overview": "At a glance"
+  },
+  "bankRules": {
+    "title": "Bank rules",
+    "intro": "Imported bank lines that match a rule are filed automatically. Rules never change a category you set yourself.",
+    "ranAll": "Rules filed {{count}} uncategorised transaction(s).",
+    "running": "Running…",
+    "runAll": "Run rules now",
+    "new": "New rule",
+    "emptyTitle": "No rules yet",
+    "emptyBody": "Tip: when you categorise a transaction under Transactions, tick “Always file these” to create a rule in one step.",
+    "renamesTo": "shown as",
+    "moneyOut": "Money out",
+    "moneyIn": "Money in",
+    "either": "Either",
+    "used": "used {{count}}×",
+    "active": "On",
+    "updated": "Rule updated. Use “Run rules now” to file any existing matches.",
+    "created": "Rule saved — filed {{count}} existing transaction(s).",
+    "whenContains": "When the bank line contains",
+    "fileAs": "File it as",
+    "money": "Money",
+    "account": "Account",
+    "anyAccount": "Any account",
+    "renameOptional": "Show merchant as (optional)",
+    "previewCount": "Matches {{count}} uncategorised transaction(s) already imported",
+    "applyExisting": "Also file these {{count}} now",
+    "save": "Save rule",
+    "alwaysFile": "Always file bank lines containing this the same way",
+    "alsoFiled": "Saved. The new rule also filed {{count}} similar transaction(s)."
   }
 }

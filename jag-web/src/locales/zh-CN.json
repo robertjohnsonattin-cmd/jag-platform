@@ -231,7 +231,9 @@
       "MAINTENANCE": "维修保养",
       "SUBSCRIPTIONS": "订阅",
       "TRANSPORT": "交通",
-      "CLOTHING": "服装"
+      "CLOTHING": "服装",
+      "HARDWARE": "五金",
+      "LOAN_PAYMENT": "贷款还款"
     }
   },
   "finance": {
@@ -247,7 +249,8 @@
       "intercompany": "内部往来",
       "netWorth": "净资产",
       "fxRates": "汇率",
-      "cards": "银行卡"
+      "cards": "银行卡",
+      "bankRules": "规则"
     },
     "accounts": {
       "newAccount": "+ 新增账户",
@@ -3367,6 +3370,20 @@
       "journalHint": "手动总账过账",
       "contact": "CRM 联系人或记录",
       "contactHint": "记录通话或会议"
+    },
+    "receipt": {
+      "scan": "扫描收据",
+      "upload": "选择照片",
+      "reading": "正在识别收据…",
+      "filled": "已根据收据填写 — 请核对后保存",
+      "unclear": "未能清晰识别 — 请补充缺失内容",
+      "failed": "识别失败 — 请手动填写；照片仍会保存",
+      "checkMedium": "部分内容难以识别 — 请核对金额和日期。",
+      "size": "存储 {{size}}（原照片 {{orig}}）",
+      "remove": "移除照片",
+      "saved": "收据已保存（{{size}}，原 {{orig}}）",
+      "attachFailed": "收据照片未能附加 — 请在“支出”中添加。",
+      "notAttachable": "此照片格式无法存储 — 支出已保存但不含照片。"
     }
   },
   "today": {
@@ -3400,5 +3417,34 @@
     "showLess": "收起",
     "showAll": "显示全部 {{count}} 项",
     "overview": "一览"
+  },
+  "bankRules": {
+    "title": "银行规则",
+    "intro": "符合规则的银行流水在导入时会自动归类。规则不会更改您手动设置的类别。",
+    "ranAll": "规则已归类 {{count}} 笔未分类交易。",
+    "running": "运行中…",
+    "runAll": "立即运行规则",
+    "new": "新建规则",
+    "emptyTitle": "尚无规则",
+    "emptyBody": "提示：在“交易”中为一笔交易归类时，勾选“始终如此归类”即可一步创建规则。",
+    "renamesTo": "显示为",
+    "moneyOut": "支出",
+    "moneyIn": "收入",
+    "either": "两者",
+    "used": "已使用 {{count}} 次",
+    "active": "启用",
+    "updated": "规则已更新。使用“立即运行规则”归类已有的匹配项。",
+    "created": "规则已保存 — 已归类 {{count}} 笔现有交易。",
+    "whenContains": "当银行流水包含",
+    "fileAs": "归类为",
+    "money": "资金方向",
+    "account": "账户",
+    "anyAccount": "任意账户",
+    "renameOptional": "商户显示为（可选）",
+    "previewCount": "匹配 {{count}} 笔已导入的未分类交易",
+    "applyExisting": "同时立即归类这 {{count}} 笔",
+    "save": "保存规则",
+    "alwaysFile": "包含此内容的银行流水始终如此归类",
+    "alsoFiled": "已保存。新规则还归类了 {{count}} 笔类似交易。"
   }
 }

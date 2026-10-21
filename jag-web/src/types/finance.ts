@@ -506,3 +506,27 @@ export interface ExportIntercompany {
   to_gl_entry_id: string | null
   created_at: string
 }
+
+// ── Bank rules (jag_family 040) ───────────────────────────────────────────────
+export type BankRuleDirection = 'ANY' | 'DEBIT' | 'CREDIT'
+
+export interface BankRuleInput {
+  pattern: string
+  direction: BankRuleDirection
+  account_id?: string | null
+  category: string
+  set_merchant_name?: string | null
+  priority?: number
+}
+
+export interface BankRule extends BankRuleInput {
+  id: string
+  account_id: string | null
+  account_name: string | null
+  set_merchant_name: string | null
+  priority: number
+  is_active: boolean
+  times_applied: number
+  last_applied_at: string | null
+  created_at: string
+}

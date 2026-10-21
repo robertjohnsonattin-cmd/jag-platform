@@ -46,6 +46,21 @@ Full rationale, benchmark and next steps: **`docs/ux-review-2026-10.md`**. Front
 
 **Naming collisions:** "Quick Expense" ≠ the mobile app's expense form (`jag-mobile/app/expense-form.tsx`) ≠ the full Expenses form. "Today"/"Needs you" ≠ the notification bell (bell = event history; Today = current state, derived on every load). "Rent" quick entry ≠ the Rent tab (narrower by design, see above).
 
+### Bank rules · receipt scan · morning WhatsApp brief (2026-10-21)
+
+| Piece | File | Notes |
+|---|---|---|
+| Bank rules API | `jag-api/src/routes/finance/bank-rules.ts` (`/finance/bank-rules`) | CRUD + `POST /preview` (count + 5 samples a draft would catch) + `POST /apply` (all active rules over all UNCLASSIFIED). Table `fin_bank_rules`, jag_family **040**. |
+| Bank rules engine | `jag-api/src/lib/bank-rules.ts` | `ruleMatches`/`pickRule` (case-insensitive *contains* on merchant+description; `%`/`_` literal; priority → longest pattern → oldest) and `applyBankRules(client, {transactionIds?, ruleId?})`. **Only ever touches `category IS NULL OR 'UNCLASSIFIED'`** and resolves the matching `fin_pending_review_queue` row. Must run inside owner RLS. |
+| Rules on import | `routes/finance/bank-statements.ts` `POST /import` (Path 2) + `batch/bank-statement-batch.ts` (Path 1) | Applied to the just-inserted ids; non-fatal. `/import` response gains `auto_categorised`. |
+| Rules UI | `jag-web/src/components/finance/BankRulesPanel.tsx` (Finance → Banking → **Rules**, `?tab=bank-rules`) + `TransactionsPanel.tsx` review modal ("Always file bank lines containing this…") + `lib/bankRules.ts` | Live preview while typing; "Also file these N now". **Not** the AI `suggested_category` — a rule is deterministic. |
+| Receipt scan API | `routes/finance/expenses.ts` `POST /expenses/scan-receipt` + `lib/receipt-ocr.ts` | Gemini (`GEMINI_MODEL`) reads total/date/vendor/category/payment hint/fuel litres. **Stores nothing.** Distinct from `lib/rent-payment-ocr.ts` (tenant WhatsApp slips). |
+| Receipt scan UI | `components/quick/QuickExpenseDialog.tsx` + `lib/imageCompress.ts` | Camera / gallery → shrunk on the phone to ≤1600px JPEG (~150–300 KB from 3–12 MB) → scan → pre-fill → on Save, attached via the existing `POST /expenses/:id/receipt` (MinIO `BUCKET_RECEIPTS`). Abandoned scans leave nothing behind. |
+| Morning brief API | `jag-api/src/routes/daily-brief.ts` (`GET /daily-brief`, `POST /daily-brief/send`, owner-only) + `lib/owner-brief.ts` | Counts the same items as the web **Needs you** panel; sends template `jag_owner_daily_brief` to `JAG_OWNER_PHONE`, falling back to free text (only delivered inside Meta's 24h window). Quiet days send nothing unless `force`. Counts only — no tenant names leave for Meta. |
+| Morning brief cron | `jag-infra/scripts/daily-brief.sh` (11:00 UTC / 07:00 TT) + one-time `create-daily-brief-template.sh` | See `docs/ops-scripts.md`. |
+
+**Naming collisions:** "Rules" tab ≠ Properties WhatsApp *Approvals*; "receipt" here = an expense receipt photo, ≠ the rent **receipts** sent to tenants (`jag_rent_receipt_full_v2`) and ≠ deposit receipts. "Daily brief" ≠ the `/morning` Claude skill and ≠ the notification bell's daily digest tier.
+
 ### Frontend gap-audit pages (session 26 — backend existed, UI was missing)
 
 | Page / feature | File | Notes |

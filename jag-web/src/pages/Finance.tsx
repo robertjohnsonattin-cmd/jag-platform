@@ -12,6 +12,7 @@ import IntercompanyPanel from '../components/finance/IntercompanyPanel'
 import BankStatementsPanel from '../components/finance/BankStatementsPanel'
 import DocumentsPanel from '../components/finance/DocumentsPanel'
 import CardsPanel from '../components/finance/CardsPanel'
+import BankRulesPanel from '../components/finance/BankRulesPanel'
 
 // Tabs grouped into short sections so the nav fits two shallow rows
 // instead of one 11-wide strip — mirrors the fix applied to Properties.
@@ -24,6 +25,7 @@ const GROUPS = [
       { id: 'transactions',    key: 'finance.tabs.transactions' },
       { id: 'bank-statements', key: 'finance.tabs.bankStatements' },
       { id: 'cards',           key: 'finance.tabs.cards' },
+      { id: 'bank-rules',      key: 'finance.tabs.bankRules' },
     ],
   },
   {
@@ -132,6 +134,7 @@ export default function Finance() {
       {tab === 'net-worth'    && <NetWorthPanel />}
       {tab === 'fx-rates'     && <FxRatesPanel />}
       {tab === 'cards'        && <CardsPanel />}
+      {tab === 'bank-rules'   && <BankRulesPanel />}
     </div>
   )
 }

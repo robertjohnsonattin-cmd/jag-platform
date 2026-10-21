@@ -3,8 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { Link } from 'react-router-dom'
-import { CircleCheck, ChevronDown, TriangleAlert } from 'lucide-react'
-import { expensesApi } from '../../api/expenses'
+import { CircleCheck, ChevronDown, TriangleAlert, Camera, ImageUp, Loader2, X, ScanLine } from 'lucide-react'
+import { expensesApi, type ReceiptScan } from '../../api/expenses'
+import { compressImage, fmtBytes } from '../../lib/imageCompress'
 import { financeApi } from '../../api/finance'
 import { glApi } from '../../api/gl'
 import { imsApi } from '../../api/ims'
@@ -69,6 +70,17 @@ function categoryLabel(tr: TFunction, c: string): string {
 
 type Stage = 'form' | 'saving' | 'done'
 
+// Receipt photo, already shrunk on the phone (lib/imageCompress.ts).
+interface Receipt {
+  blob: Blob
+  originalBytes: number
+  previewUrl: string
+  status: 'reading' | 'read' | 'unclear' | 'failed'
+}
+
+// Types the receipt-attach endpoint accepts (multer filter in expenses.ts).
+const ATTACHABLE = new Set(['image/jpeg', 'image/png', 'image/webp'])
+
 export default function QuickExpenseDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
@@ -101,9 +113,19 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
   const [savedSummary, setSavedSummary] = useState<string>('')
   // Survives a partial failure (created but approve failed) so "try again"
   // resumes instead of creating a duplicate.
-  const progress = useRef<{ key: string; expenseId?: string; submitted?: boolean }>({ key: crypto.randomUUID() })
+  const progress = useRef<{ key: string; expenseId?: string; submitted?: boolean; receiptDone?: boolean }>({ key: crypto.randomUUID() })
+  const [receipt, setReceipt] = useState<Receipt | null>(null)
+  const [receiptNote, setReceiptNote] = useState<string | null>(null)
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const galleryRef = useRef<HTMLInputElement>(null)
 
-  useEffect(() => { amountRef.current?.focus() }, [])
+  useEffect(() => () => { if (receipt) URL.revokeObjectURL(receipt.previewUrl) }, [receipt])
+
+  // Desktop: straight into the amount. Phone: don't pop the keyboard over the
+  // "Scan receipt" button — tapping a field is one touch anyway.
+  useEffect(() => {
+    if (window.matchMedia('(pointer: fine)').matches) amountRef.current?.focus()
+  }, [])
 
   const { data: fxRates = [] } = useQuery({ queryKey: ['finance', 'fx-rates'], queryFn: financeApi.getFxRates, staleTime: 300_000 })
   const { data: glAccounts = [] } = useQuery({ queryKey: ['gl', 'accounts'], queryFn: () => glApi.getAccounts(), staleTime: 300_000 })
@@ -118,6 +140,41 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
   const amountNum = parseFloat(amount)
   const amountTtd = Number.isFinite(amountNum) && Number.isFinite(rate) ? Math.round(amountNum * rate * 100) / 100 : NaN
   const currencies = ['TTD', ...fxRates.map(f => f.currency).filter(c => c !== 'TTD')]
+
+  // Photo → shrink on the phone → Gemini reads it → pre-fill. Nothing is stored
+  // until Save; the shrunk image is then attached to the expense.
+  const onPhoto = async (file: File | undefined) => {
+    if (!file) return
+    setReceiptNote(null)
+    const shrunk = await compressImage(file)
+    const previewUrl = URL.createObjectURL(shrunk.blob)
+    setReceipt({ blob: shrunk.blob, originalBytes: shrunk.originalBytes, previewUrl, status: 'reading' })
+    let scan: ReceiptScan
+    try {
+      scan = await expensesApi.scanReceipt(shrunk.blob, shrunk.compressed ? 'receipt.jpg' : file.name)
+    } catch {
+      setReceipt(r => r && { ...r, status: 'failed' })
+      return
+    }
+    if (scan.total != null) setAmount(String(scan.total))
+    if (scan.currency && currencies.includes(scan.currency)) setCurrency(scan.currency)
+    if (scan.date && scan.date <= today) setDate(scan.date)
+    const what = [scan.vendor, scan.summary].filter(Boolean).join(' — ')
+    if (what) setDescription(what)
+    if (scan.vendor) setPayee(scan.vendor)
+    if (scan.category && scan.category !== 'UNCLASSIFIED' && (COMMON_CATEGORIES as readonly string[]).includes(scan.category)) setCategory(scan.category)
+    if (scan.paymentHint === 'CASH') setMethod('CASH')
+    else if (scan.paymentHint === 'CARD' && method !== 'CREDIT_CARD' && method !== 'DEBIT_CARD') setMethod('CREDIT_CARD')
+    if (scan.fuelLitres) setNotes(n => n || `${scan.fuelLitres} L`)
+    const unclear = !scan.looksLikeReceipt || scan.confidence === 'LOW' || scan.total == null
+    setReceipt(r => r && { ...r, status: unclear ? 'unclear' : 'read' })
+    if (scan.confidence === 'MEDIUM') setReceiptNote(t('quick.receipt.checkMedium', 'Part of it was hard to read — check the amount and date.'))
+  }
+
+  const removeReceipt = () => {
+    if (receipt) URL.revokeObjectURL(receipt.previewUrl)
+    setReceipt(null); setReceiptNote(null)
+  }
 
   const entityAccounts = useMemo(() => glAccounts.filter(a => a.owner_entity_id === entityId && a.is_active !== false && a.allow_direct_posting), [glAccounts, entityId])
   const debitAccounts = entityAccounts.filter(a => a.account_type === 'EXPENSE' || a.account_type === 'OTHER_EXPENSE')
@@ -155,7 +212,7 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
 
   const resetForNext = () => {
     setAmount(''); setDescription(''); setPayee(''); setNotes(''); setVehicleId(''); setDate(today)
-    setError(null); setStage('form')
+    setError(null); setStage('form'); removeReceipt()
     progress.current = { key: crypto.randomUUID() }
     setTimeout(() => amountRef.current?.focus(), 0)
   }
@@ -188,6 +245,24 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
         })
         p.expenseId = created.id
       }
+      // Attach the shrunk receipt photo (MinIO). Non-fatal — the expense stands
+      // without it; the summary says so.
+      let receiptMsg = ''
+      if (receipt && !p.receiptDone) {
+        if (ATTACHABLE.has(receipt.blob.type)) {
+          try {
+            await expensesApi.uploadReceipt(p.expenseId, receipt.blob)
+            p.receiptDone = true
+            receiptMsg = t('quick.receipt.saved', 'Receipt saved ({{size}}, shrunk from {{orig}})', {
+              size: fmtBytes(receipt.blob.size), orig: fmtBytes(receipt.originalBytes),
+            })
+          } catch {
+            receiptMsg = t('quick.receipt.attachFailed', 'Receipt photo could not be attached — add it from Expenses.')
+          }
+        } else {
+          receiptMsg = t('quick.receipt.notAttachable', 'This photo format can’t be stored — the expense is saved without it.')
+        }
+      }
       if (willPost) {
         if (!p.submitted) { await expensesApi.submit(p.expenseId); p.submitted = true }
         await expensesApi.approve(p.expenseId, {
@@ -207,7 +282,8 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
       qc.invalidateQueries({ queryKey: ['expenses'] })
       qc.invalidateQueries({ queryKey: ['finance'] })
       qc.invalidateQueries({ queryKey: ['gl'] })
-      setSavedSummary(`${fmtTTD(amountTtd)} · ${description.trim()} · ${entityName(entityId)}`)
+      setSavedSummary(`${fmtTTD(amountTtd)} · ${description.trim()} · ${entityName(entityId)}${receiptMsg ? `
+${receiptMsg}` : ''}`)
       setStage('done')
     } catch (e) {
       const msg = (e as Error).message
@@ -226,7 +302,7 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
           <p className="text-slate-100 font-medium">
             {willPost ? t('quick.expense.posted', 'Recorded and posted to the books') : t('quick.expense.savedDraft', 'Saved as a draft in Expenses')}
           </p>
-          <p className="text-sm text-slate-400 mt-1">{savedSummary}</p>
+          <p className="text-sm text-slate-400 mt-1 whitespace-pre-line">{savedSummary}</p>
           <div className="flex gap-3 justify-center mt-6">
             <button onClick={resetForNext} className="px-4 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-400 text-slate-950 text-sm font-semibold">
               {t('quick.addAnother', 'Add another')}
@@ -252,7 +328,7 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
           </Link>
           <button
             onClick={save}
-            disabled={!canSave || stage === 'saving'}
+            disabled={!canSave || stage === 'saving' || receipt?.status === 'reading'}
             className="px-5 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-400 disabled:opacity-40 disabled:hover:bg-gold-500 text-slate-950 text-sm font-semibold min-w-[9rem]"
           >
             {stage === 'saving'
@@ -263,6 +339,51 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
       }
     >
       <div className="space-y-4">
+        {/* Receipt photo — optional shortcut that fills the fields below */}
+        <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden"
+          onChange={e => { void onPhoto(e.target.files?.[0]); e.target.value = '' }} />
+        <input ref={galleryRef} type="file" accept="image/*" className="hidden"
+          onChange={e => { void onPhoto(e.target.files?.[0]); e.target.value = '' }} />
+        {!receipt ? (
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => cameraRef.current?.click()}
+              className="flex items-center justify-center gap-2 rounded-xl border border-gold-500/40 bg-gold-500/10 hover:bg-gold-500/20 text-gold-200 text-sm font-medium py-3 min-h-[48px]">
+              <Camera className="w-5 h-5" />{t('quick.receipt.scan', 'Scan receipt')}
+            </button>
+            <button type="button" onClick={() => galleryRef.current?.click()}
+              className="flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900/40 hover:bg-slate-700/50 text-slate-300 text-sm py-3 min-h-[48px]">
+              <ImageUp className="w-5 h-5" />{t('quick.receipt.upload', 'Choose photo')}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900/40 p-2.5">
+            <img src={receipt.previewUrl} alt="" className="w-12 h-16 object-cover rounded-md bg-slate-700 shrink-0" />
+            <div className="min-w-0 flex-1">
+              {receipt.status === 'reading' && (
+                <p className="flex items-center gap-1.5 text-sm text-slate-200"><Loader2 className="w-4 h-4 animate-spin text-gold-400" />{t('quick.receipt.reading', 'Reading receipt…')}</p>
+              )}
+              {receipt.status === 'read' && (
+                <p className="flex items-center gap-1.5 text-sm text-emerald-300"><ScanLine className="w-4 h-4" />{t('quick.receipt.filled', 'Filled in from the receipt — check and save')}</p>
+              )}
+              {receipt.status === 'unclear' && (
+                <p className="flex items-center gap-1.5 text-sm text-amber-300"><TriangleAlert className="w-4 h-4" />{t('quick.receipt.unclear', 'Couldn’t read it clearly — fill in what’s missing')}</p>
+              )}
+              {receipt.status === 'failed' && (
+                <p className="flex items-center gap-1.5 text-sm text-amber-300"><TriangleAlert className="w-4 h-4" />{t('quick.receipt.failed', 'Reading failed — fill it in; the photo will still be saved')}</p>
+              )}
+              {receiptNote && <p className="text-xs text-amber-300/90 mt-0.5">{receiptNote}</p>}
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {receipt.blob.size < receipt.originalBytes
+                  ? t('quick.receipt.size', '{{size}} to store (photo was {{orig}})', { size: fmtBytes(receipt.blob.size), orig: fmtBytes(receipt.originalBytes) })
+                  : fmtBytes(receipt.blob.size)}
+              </p>
+            </div>
+            <button type="button" onClick={removeReceipt} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700" aria-label={t('quick.receipt.remove', 'Remove photo')}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Amount — the one thing you always have */}
         <div>
           <div className="flex items-stretch gap-2">

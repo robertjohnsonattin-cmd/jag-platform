@@ -18,6 +18,7 @@ import { insuranceRouter }      from './insurance';
 import { exportRouter }         from './export';
 import { reportsRouter }        from './reports';
 import { creditCardsRouter }    from './credit-cards';
+import { bankRulesRouter }      from './bank-rules';
 
 export const financeRouter = Router();
 financeRouter.use(requireAuth());
@@ -40,3 +41,4 @@ financeRouter.use('/document-jobs',   documentJobsRouter);
 financeRouter.use('/pending-review',  pendingReviewRouter);
 financeRouter.use('/reports',         reportsRouter);
 financeRouter.use('/credit-cards',    creditCardsRouter);
+financeRouter.use('/bank-rules',      bankRulesRouter);

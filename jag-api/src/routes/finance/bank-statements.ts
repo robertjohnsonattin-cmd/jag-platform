@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { withOwnerRLS } from '../../middleware/rls';
 import { familyPool } from '../../db/index';
 import { logger } from '../../lib/logger';
+import { applyBankRules } from '../../lib/bank-rules';
 import { ok, err } from '../../lib/response';
 import { minioClient, ensureBucket, statementObjectKey, BUCKET_STATEMENTS } from '../../lib/minio';
 
@@ -77,6 +78,7 @@ bankStatementsRouter.post('/import', async (req: Request, res: Response, next: N
     const client = await familyPool.connect();
     let imported = 0;
     let skipped  = 0;
+    const importedIds: string[] = [];
     try {
       for (const tx of transactions) {
         const result = await withOwnerRLS(client, req.rlsCtx, async (c) => {
@@ -113,11 +115,20 @@ bankStatementsRouter.post('/import', async (req: Request, res: Response, next: N
           );
           return txId;
         });
-        if (result) { imported++; } else { skipped++; }
+        if (result) { imported++; importedIds.push(result); } else { skipped++; }
       }
 
-      logger.info({ entity: 'FINANCE', action: 'BANK_STMT_IMPORTED', user_id: ownerId, imported, skipped, source: 'LOCAL_SCRIPT' });
-      ok(res, { imported, skipped }, 201);
+      // Bank rules (jag_family 040) — categorise what we just inserted. Non-fatal:
+      // a rule problem must never fail an import; rows just stay UNCLASSIFIED.
+      let autoCategorised = 0;
+      try {
+        autoCategorised = (await withOwnerRLS(client, req.rlsCtx, c => applyBankRules(c, { transactionIds: importedIds }))).applied;
+      } catch (ruleErr) {
+        logger.warn({ entity: 'BANK_RULE', action: 'APPLY_ON_IMPORT_FAILED', user_id: ownerId, error_message: (ruleErr as Error).message });
+      }
+
+      logger.info({ entity: 'FINANCE', action: 'BANK_STMT_IMPORTED', user_id: ownerId, imported, skipped, auto_categorised: autoCategorised, source: 'LOCAL_SCRIPT' });
+      ok(res, { imported, skipped, auto_categorised: autoCategorised }, 201);
     } catch (e: unknown) {
       const typed = e as { statusCode?: number; code?: string; message?: string };
       if (typed.statusCode) { err(res, typed.statusCode, typed.code ?? 'ERROR', typed.message ?? 'Error'); return; }

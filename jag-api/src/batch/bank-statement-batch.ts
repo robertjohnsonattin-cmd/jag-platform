@@ -20,6 +20,7 @@
 
 import 'dotenv/config';
 import { Pool, type PoolClient } from 'pg';
+import { applyBankRules } from '../lib/bank-rules';
 import { randomUUID } from 'crypto';
 import { extractText } from '../lib/extractor/extract';
 import { parseWithOllama, postProcess } from '../lib/extractor/parse';
@@ -114,6 +115,7 @@ async function processJob(
     );
 
     // 3. Insert transactions
+    const insertedIds: string[] = [];
     for (const tx of statement.transactions) {
       // amount: credit = positive, debit = negative (matches fin_transactions convention)
       const amount = tx.credit != null
@@ -141,6 +143,7 @@ async function processJob(
 
         if (rows.length > 0) {
           txId = rows[0].id;
+          insertedIds.push(txId);
           rowsImported++;
         } else {
           rowsSkipped++;  // already imported (duplicate idempotency key)
@@ -160,6 +163,22 @@ async function processJob(
            ON CONFLICT DO NOTHING`,
           [OWNER_ID, txId, job.id, confidenceScore],
         );
+      }
+    }
+
+    // 4b. Bank rules (jag_family 040). Explicit BEGIN so the transaction-local
+    //     owner GUC actually applies (set_config(..., true) outside a transaction
+    //     block is a no-op, and RLS would then hide every row). Non-fatal.
+    if (insertedIds.length > 0) {
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT set_config($1,$2,true)', ['app.current_owner_id', OWNER_ID]);
+        const { applied } = await applyBankRules(client, { transactionIds: insertedIds });
+        await client.query('COMMIT');
+        console.log(`[batch] Bank rules auto-categorised ${applied} transaction(s)`);
+      } catch (ruleErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.warn(`[batch] Bank rules failed (non-fatal): ${String(ruleErr)}`);
       }
     }
 

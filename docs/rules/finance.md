@@ -78,3 +78,9 @@ All financial documents (loan statements, investment portfolios, insurance polic
 **ANNUITY** added as valid `investment_type` to `fin_investments` CHECK constraint (migration 008).
 
 **Ollama prompts** — `scripts/ollama-batch/index.ts` has `DOC_PROMPTS` for `LOAN`, `INVESTMENT`, `INSURANCE`; `scripts/doc-import/src/extract.ts` has matching per-type prompts for the local path.
+
+### Bank rules & receipt scan (2026-10-21)
+- `applyBankRules()` (`jag-api/src/lib/bank-rules.ts`) must run on a client already inside owner RLS (`withOwnerRLS`, or `BEGIN` + `set_config(..., true)`) — on a bare connection it silently matches nothing.
+- Rules only ever write to `category IS NULL OR 'UNCLASSIFIED'` rows. Keep it that way: a hand-set category must never be overwritten by automation.
+- Rule categories must stay in sync in three places: jag_family 040 CHECK, `TXN_RULE_CATEGORIES` (API), `RULE_CATEGORIES` (`jag-web/src/lib/bankRules.ts`). If `fin_transactions.category` gains a value, add it to all three.
+- Receipt photos are shrunk client-side before upload (`jag-web/src/lib/imageCompress.ts`); `POST /expenses/scan-receipt` stores nothing. Never make a receipt scan auto-save an expense.

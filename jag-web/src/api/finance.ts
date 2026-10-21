@@ -9,6 +9,7 @@ import type {
   InsurancePolicyType, InsuranceAssetType, PremiumFrequency,
   IntercompanyChargeType,
   BankStatementJob, DocumentJob, CreditCard,
+  BankRule, BankRuleInput, BankRuleDirection,
   ExportTrialBalanceAccount, ExportGlEntry, ExportExpense,
   ExportInsurancePolicy, ExportPremium, ExportClaim, ExportIntercompany,
 } from '../types/finance'
@@ -349,6 +350,25 @@ export const financeApi = {
 
   deleteCreditCard: (id: string): Promise<{ deactivated: boolean }> =>
     api.delete(`/finance/credit-cards/${id}`),
+
+  // ── Bank rules (jag_family 040) ───────────────────────────────────────────────
+
+  getBankRules: () => api.get<BankRule[]>('/finance/bank-rules'),
+
+  createBankRule: (data: BankRuleInput & { apply_existing?: boolean }) =>
+    api.post<{ rule: BankRule; applied: number }>('/finance/bank-rules', data),
+
+  updateBankRule: (id: string, data: Partial<BankRuleInput> & { is_active?: boolean }) =>
+    api.patch<BankRule>(`/finance/bank-rules/${id}`, data),
+
+  deleteBankRule: (id: string) =>
+    api.delete<{ deleted: boolean; id: string }>(`/finance/bank-rules/${id}`),
+
+  previewBankRule: (data: { pattern: string; direction?: BankRuleDirection; account_id?: string | null }) =>
+    api.post<{ count: number; samples: { id: string; transaction_date: string; description: string; merchant_name: string | null; amount: string }[] }>('/finance/bank-rules/preview', data),
+
+  applyBankRules: () =>
+    api.post<{ applied: number }>('/finance/bank-rules/apply', {}),
 
   // ── Accountant exports (GET /finance/export/*) ────────────────────────────────
   // Each method normalises its endpoint's envelope (wrapped object / paginated /

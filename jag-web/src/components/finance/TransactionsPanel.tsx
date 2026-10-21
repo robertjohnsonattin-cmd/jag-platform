@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { financeApi } from '../../api/finance'
 import { fmtTTD, fmtDate, ENTITY_NAMES } from '../../lib/entities'
 import type { FinTransaction } from '../../types/finance'
+import { RULE_CATEGORIES, suggestPattern } from '../../lib/bankRules'
 
 const CATEGORY_KEYS = [
   'SALARY','DIVIDEND','RENTAL_INCOME','INTEREST_INCOME','TRANSFER_IN',
@@ -36,6 +37,11 @@ function ReviewModal({ txn, onClose }: { txn: FinTransaction; onClose: () => voi
   const [notes, setNotes] = useState(txn.notes ?? '')
   const [tagInput, setTagInput] = useState('')
   const [tags, setTags] = useState<string[]>(txn.tags ?? [])
+  // "Always file these" — creates a bank rule (jag_family 040) from this line.
+  const [makeRule, setMakeRule] = useState(false)
+  const [rulePattern, setRulePattern] = useState(() => suggestPattern(txn.merchant_name, txn.description))
+  const [ruleResult, setRuleResult] = useState<string | null>(null)
+  const canMakeRule = (RULE_CATEGORIES as readonly string[]).includes(category)
 
   const addTag = () => {
     const val = tagInput.trim()
@@ -43,8 +49,9 @@ function ReviewModal({ txn, onClose }: { txn: FinTransaction; onClose: () => voi
     setTagInput('')
   }
 
-  const { mutate: save, isPending } = useMutation({
-    mutationFn: () => financeApi.patchTransaction(txn.id, {
+  const { mutate: save, isPending, error: saveError } = useMutation({
+    mutationFn: async () => {
+      await financeApi.patchTransaction(txn.id, {
       category,
       subcategory: subcategory || null,
       merchant_name: merchantName || undefined,
@@ -55,10 +62,28 @@ function ReviewModal({ txn, onClose }: { txn: FinTransaction; onClose: () => voi
       billable,
       notes: notes || null,
       tags,
-    }),
-    onSuccess: () => {
+      })
+      if (makeRule && canMakeRule && rulePattern.trim().length >= 2) {
+        const { applied } = await financeApi.createBankRule({
+          pattern: rulePattern.trim(),
+          direction: parseFloat(txn.amount) < 0 ? 'DEBIT' : 'CREDIT',
+          category,
+          set_merchant_name: merchantName.trim() || null,
+          apply_existing: true,
+        })
+        return applied
+      }
+      return null
+    },
+    onSuccess: (applied) => {
       void qc.invalidateQueries({ queryKey: ['finance', 'transactions'] })
-      onClose()
+      void qc.invalidateQueries({ queryKey: ['finance', 'bank-rules'] })
+      if (typeof applied === 'number' && applied > 0) {
+        setRuleResult(t('bankRules.alsoFiled', 'Saved. The new rule also filed {{count}} similar transaction(s).', { count: applied }))
+        setTimeout(onClose, 1800)
+      } else {
+        onClose()
+      }
     },
   })
 
@@ -94,6 +119,20 @@ function ReviewModal({ txn, onClose }: { txn: FinTransaction; onClose: () => voi
                 className="text-xs px-2 py-1 bg-blue-700 hover:bg-blue-600 text-white rounded transition-colors shrink-0">
                 {t('finance.transactions.accept')}
               </button>
+            </div>
+          )}
+
+          {/* Always file these → bank rule */}
+          {canMakeRule && (
+            <div className="rounded-lg border border-slate-600/70 bg-slate-900/40 p-3 space-y-2">
+              <label className="flex items-center gap-2 text-sm text-slate-200">
+                <input type="checkbox" checked={makeRule} onChange={e => setMakeRule(e.target.checked)} className="accent-amber-500 w-4 h-4" />
+                {t('bankRules.alwaysFile', 'Always file bank lines containing this the same way')}
+              </label>
+              {makeRule && (
+                <input value={rulePattern} onChange={e => setRulePattern(e.target.value)}
+                  className="w-full bg-slate-700 border border-slate-600 rounded px-3 py-1.5 text-sm font-mono uppercase text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500" />
+              )}
             </div>
           )}
 
@@ -189,6 +228,9 @@ function ReviewModal({ txn, onClose }: { txn: FinTransaction; onClose: () => voi
           </div>
         </div>
 
+        {(ruleResult || saveError) && (
+          <p className={`px-5 text-sm ${saveError ? 'text-red-400' : 'text-emerald-300'}`}>{saveError ? (saveError as Error).message : ruleResult}</p>
+        )}
         <div className="p-5 border-t border-slate-700 flex gap-3 justify-end">
           <button onClick={onClose} className="px-4 py-2 text-sm text-slate-400 hover:text-white border border-slate-600 rounded transition-colors">
             {t('common.cancel')}
