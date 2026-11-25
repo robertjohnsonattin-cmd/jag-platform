@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { tenancyApi } from '../../api/tenancy'
 import { propertiesApi } from '../../api/properties'
 import type { Property, Unit } from '../../types/properties'
+import ManualIntakeActions from './ManualIntakeActions'
 
 const STAGE_ORDER = ['NEW_LEAD','VIEWING_SCHEDULED','VIEWED','APPLICATION_SENT','APPLICATION_RECEIVED','SCREENING','APPROVED','REJECTED','WITHDRAWN','CONVERTED','MERGED'] as const
 const STAGE_COLORS: Record<string, string> = {
@@ -273,6 +274,9 @@ export default function PropertiesEnquiriesPanel({ focusId }: { focusId?: string
                 </select>
               )}
             </div>
+
+            {/* Off-platform steps: log a viewing / enter an application by hand */}
+            <ManualIntakeActions enquiry={detail} />
 
             {/* Pre-viewing screening answers (collected on the public booking page) */}
             {detail['screening_answers'] != null && (() => {

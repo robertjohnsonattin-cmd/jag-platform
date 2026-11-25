@@ -121,6 +121,15 @@ cheap way to be sure. Note also that `GET /properties/rent-schedule` filters by
 `lease_id` / `unit_id` / `tenant_id` / `status` / `year` but **not by property** — a
 per-property view has to fan out per lease.
 
+**But generating it is not free of side effects (noted 2026-11-24):** the rent reminder
+crons WhatsApp the tenant from the business number at `due_date <= today + 5 days` and
+again at D-1. Generate a schedule for a lease starting next week and the tenant gets a
+rent reminder within days — before they have signed or paid a deposit. And `POST
+/:propertyId/leases` inserts the lease as **`ACTIVE` immediately** (there is no draft
+status) and flips `is_rented` on the property and unit. So for a not-yet-signed tenancy:
+create the lease (to generate the agreement PDF), but generate the schedule only once the
+tenancy is actually going ahead.
+
 ### Phone is the join key for anything that predates the tenant record (session 51)
 `prop_enquiries` and `prop_viewings` carry **no `tenant_id`** — they exist before a tenant
 record does, and nothing back-fills a link when the tenant is finally created. The
@@ -239,6 +248,18 @@ in the confirm modal naming who it actually appears to be paid to. **Never auto-
 still has the final call (e.g. a tenant who pays into a joint/family account) — but it must never be
 easy to miss. `UNKNOWN` (recipient not legible) gets an amber "verify by eye" note instead of a hard
 warning, since most real slips crop tightly around amount/date and won't always show the recipient.
+
+### Records written by hand must pre-stamp the automated-message timestamps (2026-11-24)
+`send-post-viewing-links` WhatsApps an application link to **every** `COMPLETED` viewing whose
+`post_viewing_app_link_sent_at` is NULL and whose enquiry is `VIEWED`, and the reminder crons
+key on `reminder_24h_sent_at` / `reminder_1h_sent_at` being NULL. Those columns only meant
+"already sent" because the public booking flow was the only writer of `prop_viewings`. The
+off-platform **Log viewing** path (`logViewingTx`) stamps all four on insert — otherwise a
+viewing Robert did in person would get the prospect an automated "here's your application
+link" days later, and reset the enquiry to `APPLICATION_SENT`. **Any new path that inserts a
+row a cron sweeps (viewings, rent periods, renewals…) must decide, per timestamp, whether the
+cron should fire for it — NULL means "send".** Same family: `/decide` WhatsApps the applicant
+unless `notify_applicant: false`.
 
 ### Lifecycle state is derived, and "unknown" is not "not yet" (session 51)
 Nothing in the schema records where a tenant sits between enquiry and handover.

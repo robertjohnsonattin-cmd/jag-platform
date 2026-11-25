@@ -14,6 +14,7 @@ const STATUS_COLORS: Record<string, string> = {
 
 const APPLICATION_DOC_TYPES = [
   'national_id', 'drivers_permit', 'passport', 'employment_letter', 'payslip_1', 'payslip_2', 'payslip_3',
+  'bank_statement', 'other',
 ] as const
 
 // Two vocabularies land here: lowercase (Robert's own manual upload, below) and
@@ -23,6 +24,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   national_id: 'National ID / ID Card', drivers_permit: 'Driver’s Permit', passport: 'Passport',
   employment_letter: 'Employment Letter / Job Letter',
   payslip_1: 'Payslip (1st)', payslip_2: 'Payslip (2nd)', payslip_3: 'Payslip (3rd)', payslip: 'Payslip',
+  bank_statement: 'Bank Statement', other: 'Other document',
   NATIONAL_ID: 'National ID / ID Card', DRIVERS_PERMIT: 'Driver’s Permit', PASSPORT: 'Passport',
   EMPLOYMENT_LETTER: 'Employment Letter / Job Letter', PAYSLIP: 'Payslip', OTHER: 'Other relevant document',
 }
@@ -36,6 +38,15 @@ function InfoRow({ label, value }: { label: string; value: string | null | undef
       <span className="text-slate-200">{value ?? '—'}</span>
     </div>
   )
+}
+
+/** "Name (relation) phone", skipping blanks — a blank relation printed "(null)". */
+function contactLine(row: Record<string, unknown>, nameKey: string, relationKey: string | null, phoneKey: string): string | null {
+  const name = row[nameKey]
+  if (!name) return null
+  const relation = relationKey ? row[relationKey] : null
+  const phone = row[phoneKey]
+  return [String(name), relation ? `(${String(relation)})` : '', phone ? String(phone) : ''].filter(Boolean).join(' ')
 }
 
 // ── Create Tenant Modal ───────────────────────────────────────────────────────
@@ -156,6 +167,9 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
   useEffect(() => { if (focusId) setSelected(focusId) }, [focusId])
   const [decisionModal, setDecisionModal] = useState<'APPROVED' | 'REJECTED' | null>(null)
   const [rejectionReason, setRejectionReason] = useState('')
+  const [notifyApplicant, setNotifyApplicant] = useState(true)
+  // Re-arm the default each time the decision dialog opens.
+  useEffect(() => { if (decisionModal) setNotifyApplicant(true) }, [decisionModal])
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [showCreateTenant, setShowCreateTenant] = useState(false)
   const [uploadDocType, setUploadDocType] = useState<typeof APPLICATION_DOC_TYPES[number]>('national_id')
@@ -181,9 +195,10 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
 
   const decideMut = useMutation({
     mutationFn: ({ decision, reason }: { decision: string; reason?: string }) =>
-      tenancyApi.decideApplication(selected!, decision, reason),
+      tenancyApi.decideApplication(selected!, decision, reason, notifyApplicant),
     onSuccess: () => {
       setDecisionModal(null)
+      void qc.invalidateQueries({ queryKey: ['enquiries'] })
       void qc.invalidateQueries({ queryKey: ['applications'] })
       void qc.invalidateQueries({ queryKey: ['application', selected] })
     },
@@ -270,17 +285,22 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
                 <InfoRow label={t('tenancy.email', 'Email')} value={String(detail['email'] ?? '')} />
                 <InfoRow label={t('tenancy.nationalId', 'National ID')} value={String(detail['national_id'] ?? '')} />
                 <IdVerificationThumbs applicationId={selected!} docs={appDocs} />
+                <InfoRow label={t('tenancy.dob', 'Date of birth')} value={detail['date_of_birth'] ? String(detail['date_of_birth']).slice(0, 10) : null} />
+                <InfoRow label={t('tenancy.nationality', 'Nationality')} value={detail['nationality'] ? String(detail['nationality']) : null} />
+                <InfoRow label={t('tenancy.permanentAddress', 'Current address')} value={detail['permanent_address'] ? String(detail['permanent_address']) : null} />
+                <InfoRow label={t('tenancy.occupants', 'Occupants')} value={detail['occupants_count'] ? `${detail['occupants_count']}${detail['occupants_detail'] ? ` — ${detail['occupants_detail']}` : ''}` : null} />
                 <InfoRow label={t('tenancy.employer', 'Employer')} value={String(detail['employer_name'] ?? '')} />
                 <InfoRow label={t('tenancy.employmentType', 'Employment')} value={String(detail['employment_type'] ?? '')} />
+                <InfoRow label={t('tenancy.occupation', 'Occupation')} value={detail['occupation'] ? String(detail['occupation']) : null} />
                 <InfoRow
                   label={t('tenancy.monthlyIncome', 'Monthly Income TTD')}
                   value={detail['monthly_income_ttd'] ? `$${parseFloat(String(detail['monthly_income_ttd'])).toLocaleString('en-TT', { minimumFractionDigits: 2 })}` : null}
                 />
-                <InfoRow label={t('tenancy.ref1', 'Reference 1')} value={detail['reference_1_name'] ? `${detail['reference_1_name']} (${detail['reference_1_relation']}) ${detail['reference_1_phone']}` : null} />
-                <InfoRow label={t('tenancy.ref2', 'Reference 2')} value={detail['reference_2_name'] ? `${detail['reference_2_name']} (${detail['reference_2_relation']}) ${detail['reference_2_phone']}` : null} />
-                <InfoRow label={t('tenancy.priorLandlord', 'Prior Landlord')} value={detail['prior_landlord_name'] ? `${detail['prior_landlord_name']} ${detail['prior_landlord_phone']}` : null} />
-                <InfoRow label="Emergency Contact 1" value={detail['emergency_contact_name'] ? `${detail['emergency_contact_name']} (${detail['emergency_contact_relation']}) ${detail['emergency_contact_phone']}` : null} />
-                <InfoRow label="Emergency Contact 2" value={detail['emergency_contact_2_name'] ? `${detail['emergency_contact_2_name']} (${detail['emergency_contact_2_relation']}) ${detail['emergency_contact_2_phone']}` : null} />
+                <InfoRow label={t('tenancy.ref1', 'Reference 1')} value={contactLine(detail, 'reference_1_name', 'reference_1_relation', 'reference_1_phone')} />
+                <InfoRow label={t('tenancy.ref2', 'Reference 2')} value={contactLine(detail, 'reference_2_name', 'reference_2_relation', 'reference_2_phone')} />
+                <InfoRow label={t('tenancy.priorLandlord', 'Prior Landlord')} value={contactLine(detail, 'prior_landlord_name', null, 'prior_landlord_phone')} />
+                <InfoRow label="Emergency Contact 1" value={contactLine(detail, 'emergency_contact_name', 'emergency_contact_relation', 'emergency_contact_phone')} />
+                <InfoRow label="Emergency Contact 2" value={contactLine(detail, 'emergency_contact_2_name', 'emergency_contact_2_relation', 'emergency_contact_2_phone')} />
               </div>
 
               {/* Approve / Reject */}
@@ -400,6 +420,15 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
               <textarea className={cls} rows={3} placeholder={t('tenancy.rejectionReason', 'Reason for rejection...')}
                 value={rejectionReason} onChange={e => setRejectionReason(e.target.value)} />
             )}
+            {/* Approving/rejecting WhatsApps the applicant from the JAG business
+                number. Off for someone already told in person or by phone. */}
+            <label className="flex items-start gap-2 mt-3 text-sm text-slate-300">
+              <input type="checkbox" className="mt-0.5" checked={notifyApplicant} onChange={e => setNotifyApplicant(e.target.checked)} />
+              <span>
+                {t('tenancy.notifyApplicant', 'Send WhatsApp to applicant')}
+                {detail?.['phone'] ? <span className="text-slate-500"> ({String(detail['phone'])})</span> : null}
+              </span>
+            </label>
             <div className="flex gap-2 justify-end mt-4">
               <button onClick={() => setDecisionModal(null)} className="px-4 py-2 text-sm text-slate-400 hover:text-slate-200">{t('common.cancel', 'Cancel')}</button>
               <button

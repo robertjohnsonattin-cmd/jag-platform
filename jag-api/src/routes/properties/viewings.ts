@@ -15,6 +15,7 @@ import { getAvailableSlots, createCalendarEvent, updateCalendarEventTime } from 
 import { sendTemplate } from '../../lib/whatsapp';
 import { BUCKET_PHOTOS, getPresignedGetUrl } from '../../lib/minio';
 import { enqueueNotification } from '../../lib/notifications';
+import type { PoolClient } from 'pg';
 
 export const viewingsRouter = Router();
 export const publicBookingRouter = Router();
@@ -44,6 +45,63 @@ const PatchViewingSchema = z.object({
   notes:  z.string().nullable().optional(),
   scheduled_at: z.string().optional(),
 }).strict();
+
+// A viewing the owner arranged and did himself — by phone or his personal
+// WhatsApp, outside the public booking flow. Before this there was no way to
+// record one at all: prop_viewings rows were only ever written by the public
+// /schedule/:token booking, so an off-platform prospect's Viewing step could
+// never be marked done and the pipeline stalled at the enquiry.
+const LogViewingSchema = z.object({
+  enquiry_id:   z.string().uuid(),
+  unit_id:      z.string().uuid().optional(),          // falls back to the enquiry's unit
+  scheduled_at: z.string().datetime({ offset: true }), // when it took place
+  notes:        z.string().max(2000).optional(),
+}).strict();
+export type LogViewingInput = z.infer<typeof LogViewingSchema>;
+
+// Stages an enquiry passes through before VIEWED. Logging a viewing only ever
+// moves an enquiry forward — one already at APPLICATION_RECEIVED stays there.
+const PRE_VIEWED_STAGES = ['NEW_LEAD', 'VIEWING_SCHEDULED'];
+
+/**
+ * Records a COMPLETED viewing for an existing enquiry. Sends nothing: every
+ * automated-message timestamp is stamped up front, so neither the reminder
+ * crons nor send-post-viewing-links (which WhatsApps an application link to
+ * any COMPLETED viewing whose post_viewing_app_link_sent_at is NULL) ever pick
+ * this row up. The owner did this viewing in person; the prospect must not get
+ * a "how was your viewing, here is your application link" message days later.
+ * Runs inside the caller's withOwnerRLS transaction.
+ */
+export async function logViewingTx(client: PoolClient, ownerId: string, body: LogViewingInput) {
+  const { rows: enqRows } = await client.query<{ id: string; unit_id: string | null; stage: string }>(
+    `SELECT id, unit_id, stage FROM prop_enquiries WHERE id = $1 AND owner_id = $2`,
+    [body.enquiry_id, ownerId],
+  );
+  const enq = enqRows[0];
+  if (!enq) throw Object.assign(new Error('Enquiry not found'), { status: 404, code: 'NOT_FOUND' });
+  const unitId = body.unit_id ?? enq.unit_id;
+  if (!unitId) throw Object.assign(new Error('Pick the unit that was viewed — this enquiry has no unit set'), { status: 422, code: 'VALIDATION_ERROR' });
+
+  const { rows } = await client.query(
+    `INSERT INTO prop_viewings
+       (owner_id, enquiry_id, unit_id, scheduled_at, status, notes,
+        confirmation_sent_at, reminder_24h_sent_at, reminder_1h_sent_at, post_viewing_app_link_sent_at)
+     VALUES ($1, $2, $3, $4, 'COMPLETED', $5, NOW(), NOW(), NOW(), NOW())
+     RETURNING *`,
+    [ownerId, enq.id, unitId, body.scheduled_at, body.notes ?? 'Viewing done off-platform (logged manually).'],
+  );
+
+  // Advance the enquiry, never regress it. Also fill in its unit if it had none.
+  await client.query(
+    `UPDATE prop_enquiries
+        SET stage = CASE WHEN stage = ANY($3::text[]) THEN 'VIEWED' ELSE stage END,
+            unit_id = COALESCE(unit_id, $4),
+            last_contact_at = NOW()
+      WHERE id = $1 AND owner_id = $2`,
+    [enq.id, ownerId, PRE_VIEWED_STAGES, unitId],
+  );
+  return rows[0];
+}
 
 const ScreeningAnswersSchema = z.object({
   employment_status:        z.string().max(50),
@@ -278,6 +336,22 @@ viewingsRouter.post('/send-post-viewing-links', async (req: Request, res: Respon
     }
     res.json(ok({ sent: sent.length }));
   } catch (e) { next(e); }
+});
+
+// POST /api/v1/properties/viewings — log a viewing the owner did off-platform.
+viewingsRouter.post('/', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ownerId = req.rlsCtx.userId;
+    if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
+    const body = LogViewingSchema.parse(req.body);
+    const row = await withOwnerRLS(propertiesPool, ownerId, client => logViewingTx(client, ownerId, body));
+    logger.info({ entity: 'PROPERTIES', action: 'VIEWING_LOGGED_MANUALLY', record_id: row.id, enquiry_id: body.enquiry_id, user_id: ownerId });
+    res.status(201).json(ok(row));
+  } catch (e: unknown) {
+    const ex = e as { status?: number; code?: string; message: string };
+    if (ex.status === 404 || ex.status === 422) return void res.status(ex.status).json(err(ex.message, ex.code ?? 'VALIDATION_ERROR'));
+    next(e);
+  }
 });
 
 viewingsRouter.patch('/:id', async (req: Request, res: Response, next: NextFunction) => {

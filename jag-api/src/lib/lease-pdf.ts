@@ -101,6 +101,18 @@ function ordinalDay(n: number): string {
   return ORDINAL_DAY[n] ?? `${n}th`;
 }
 
+// prop_property_tenants.identification_type is an enum code; the parties clause
+// printed it raw ("DRIVERS_LICENCE No. 123456"). NULL — which every tenant made
+// by create-tenant has — keeps the neutral "ID".
+const ID_TYPE_LABEL: Record<string, string> = {
+  TT_NIC: 'National ID Card', PASSPORT: 'Passport', DRIVERS_LICENCE: "Driver's Permit",
+  COMPANY_REG: 'Company Registration', OTHER: 'ID',
+};
+function idTypeLabel(code: string | null): string {
+  if (!code) return 'ID';
+  return ID_TYPE_LABEL[code] ?? code;
+}
+
 function monthName(m: number): string {
   return new Date(2000, m - 1, 1).toLocaleDateString('en-US', { month: 'long' });
 }
@@ -169,6 +181,13 @@ export function generateLeaseAgreementPdf(d: LeasePdfData, fieldSink?: LeaseSign
         ? fmtMoney(lateFeeAmount, d.currency)
         : null;
   const graceDays = d.late_fee_grace_days ?? 0;
+  // The grace period runs from the due day itself: due the 1st with 4 days'
+  // grace → late after the 4th. That is the meaning every signed lease carries
+  // (e.g. Apt C1, Aug 2026). The original text was "after the ${graceDays}th
+  // day", which matched that only for a 1st-of-month due day and printed
+  // "after the 0th day" with no grace. With no grace, rent is late after the
+  // due day.
+  const lateAfterDay = Math.max(d.payment_due_day, d.payment_due_day - 1 + graceDays);
 
   let clauseNum = 0;
   const clause = (title: string, text: string) => {
@@ -210,7 +229,7 @@ export function generateLeaseAgreementPdf(d: LeasePdfData, fieldSink?: LeaseSign
   doc.moveDown(0.4);
   doc.font('Helvetica-Bold').fontSize(10).text('TENANT:');
   doc.font('Helvetica').fontSize(10).text(
-    `${tName}${d.tenant_identification_number ? `, ${d.tenant_identification_type ?? 'ID'} No. ${d.tenant_identification_number}` : ''} (hereinafter "the Tenant") of the OTHER PART.`,
+    `${tName}${d.tenant_identification_number ? `, ${idTypeLabel(d.tenant_identification_type)} No. ${d.tenant_identification_number}` : ''} (hereinafter "the Tenant") of the OTHER PART.`,
   );
   doc.moveDown(0.8);
 
@@ -235,7 +254,7 @@ export function generateLeaseAgreementPdf(d: LeasePdfData, fieldSink?: LeaseSign
   partHeader('PART II — RENT & PAYMENTS');
   clause(
     'RENT PAYMENT',
-    `The Tenant shall pay to the Landlord a monthly rental of ${fmtMoney(d.monthly_rent, d.currency)} in advance on or before the ${ordinalDay(d.payment_due_day)} day of each calendar month, without any deduction whatsoever, unless prior written consent is given by the Landlord.  A grace period of ${graceDays} day(s) applies; rent received after the ${graceDays}th day of the month shall be deemed late.  ${lateFeeDescription ? `A late payment penalty of ${lateFeeDescription} shall be applied automatically on the day immediately following the grace period.` : 'No automatic late payment penalty applies to this tenancy.'}  The Tenant shall settle all outstanding rent and penalties directly.  Only where such sums remain unpaid may the Landlord, as a last resort, deduct them from the Security Deposit, in which case the Tenant shall replenish the deposit to its full original amount within fourteen (14) days of written notice from the Landlord.`,
+    `The Tenant shall pay to the Landlord a monthly rental of ${fmtMoney(d.monthly_rent, d.currency)} in advance on or before the ${ordinalDay(d.payment_due_day)} day of each calendar month, without any deduction whatsoever, unless prior written consent is given by the Landlord.  A grace period of ${graceDays} day(s) applies; rent received after the ${ordinalDay(lateAfterDay)} day of the month shall be deemed late.  ${lateFeeDescription ? `A late payment penalty of ${lateFeeDescription} shall be applied automatically on the day immediately following the grace period.` : 'No automatic late payment penalty applies to this tenancy.'}  The Tenant shall settle all outstanding rent and penalties directly.  Only where such sums remain unpaid may the Landlord, as a last resort, deduct them from the Security Deposit, in which case the Tenant shall replenish the deposit to its full original amount within fourteen (14) days of written notice from the Landlord.`,
   );
   clause(
     'PAYMENT METHOD & NOTICE',

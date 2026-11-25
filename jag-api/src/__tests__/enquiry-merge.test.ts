@@ -132,7 +132,8 @@ describe_('enquiry merge — jag_properties (STD-03)', () => {
           [ORPHAN, OWNER],
         );
       });
-      const { rows: [row] } = await withOwnerRLS(client, ctx, async cl => {
+      // The callback returns the detail object itself, not a pg result.
+      const row = await withOwnerRLS(client, ctx, async cl => {
         const { rows: [enquiry] } = await cl.query('SELECT * FROM prop_enquiries WHERE id = $1', [KEEPER]);
         const { rows: msgs } = await cl.query(
           `SELECT * FROM prop_whatsapp_messages

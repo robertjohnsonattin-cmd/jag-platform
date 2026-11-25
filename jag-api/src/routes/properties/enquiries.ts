@@ -413,10 +413,15 @@ enquiriesRouter.get('/:id', async (req: Request, res: Response, next: NextFuncti
 
     const data = await withOwnerRLS(propertiesPool, ownerId, async client => {
       const { rows: [enquiry] } = await client.query(
-        `SELECT e.*, u.unit_number, p.name AS property_name
+        // property_name falls back to the unit's property: an enquiry entered
+        // with only a unit (or given one by a logged viewing) has no property_id.
+        `SELECT e.*, u.unit_number, COALESCE(p.name, up.name) AS property_name,
+                (SELECT max(v.scheduled_at) FROM prop_viewings v
+                  WHERE v.enquiry_id = e.id AND v.status = 'COMPLETED') AS completed_viewing_at
          FROM prop_enquiries e
          LEFT JOIN prop_units u ON u.id = e.unit_id
          LEFT JOIN prop_properties p ON p.id = e.property_id
+         LEFT JOIN prop_properties up ON up.id = u.property_id
          WHERE e.id = $1 AND e.owner_id = $2`,
         [id, ownerId],
       );

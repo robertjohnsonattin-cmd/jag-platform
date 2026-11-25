@@ -64,6 +64,10 @@ export const tenancyApi = {
   patchViewing: (id: string, body: Row) =>
     api.patch<Row>(`/properties/viewings/${id}`, body),
 
+  /** Record a viewing the owner did off-platform. Saved as COMPLETED; sends nothing. */
+  logViewing: (body: { enquiry_id: string; unit_id?: string; scheduled_at: string; notes?: string }) =>
+    api.post<Row>('/properties/viewings', body),
+
   // ── Applications ──────────────────────────────────────────
   getApplications: (params?: { status?: string; unit_id?: string; tenant_id?: string }) =>
     api.get<Row[]>(`/properties/applications${qs(params)}`),
@@ -74,9 +78,10 @@ export const tenancyApi = {
   createApplication: (body: Row) =>
     api.post<Row>('/properties/applications', body),
 
-  /** Approve or reject an application. `reason` is only used for REJECTED. */
-  decideApplication: (id: string, decision: string, reason?: string) =>
-    api.post<Row>(`/properties/applications/${id}/decide`, { decision, rejection_reason: reason }),
+  /** Approve or reject an application. `reason` is only used for REJECTED.
+   *  `notify` false records the decision without WhatsApping the applicant. */
+  decideApplication: (id: string, decision: string, reason?: string, notify = true) =>
+    api.post<Row>(`/properties/applications/${id}/decide`, { decision, rejection_reason: reason, notify_applicant: notify }),
 
   uploadApplicationDoc: (id: string, docType: string, file: File) => {
     const form = new FormData()
