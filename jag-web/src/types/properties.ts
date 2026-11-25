@@ -55,10 +55,42 @@ export interface Lease {
   late_fee_type?: string | null
   late_fee_value?: string | null
   grace_days?: number | null
+  /** The real column name (the API returns la.*); `grace_days` above is never populated. */
+  late_fee_grace_days?: number | null
+  notes?: string | null
+  unit_id?: string | null
   signature_status?: 'UNSIGNED' | 'SENT' | 'PARTIALLY_SIGNED' | 'SIGNED' | 'DECLINED' | 'EXPIRED'
   /** Only present on GET /properties/leases?tenant_id= (the property isn't already known from context there) */
   property_name?: string
   unit_number?: string | null
+}
+
+/** PATCH /properties/:propertyId/leases/:leaseId — send only the fields that changed. */
+export interface LeasePatch {
+  lease_type?: 'RESIDENTIAL' | 'COMMERCIAL' | 'SHORT_TERM' | 'OTHER'
+  start_date?: string
+  end_date?: string | null
+  monthly_rent?: number
+  security_deposit?: number
+  payment_due_day?: number
+  late_fee_type?: 'NONE' | 'FIXED' | 'PERCENT'
+  late_fee_value?: number
+  late_fee_grace_days?: number
+  notes?: string | null
+}
+
+export interface LeaseUpdateResult {
+  lease: Lease
+  /** null when no rent/date/due-day field changed, or the lease had no schedule yet. */
+  schedule: { removed: number; created: number; kept: number } | null
+  needs_resend: boolean
+}
+
+export interface LeaseEndResult {
+  lease: Lease
+  waived_periods: number
+  open_periods: number
+  open_balance_ttd: number
 }
 
 export interface RentPayment {

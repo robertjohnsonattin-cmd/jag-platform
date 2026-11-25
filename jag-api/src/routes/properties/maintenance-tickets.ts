@@ -16,6 +16,7 @@ import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
 import { sendTemplate } from '../../lib/whatsapp';
 import { enqueueNotification } from '../../lib/notifications';
+import { nextDocNumber } from '../../lib/doc-numbers';
 
 export const maintenanceTicketsRouter = Router();
 export const contractorsRouter        = Router();
@@ -234,11 +235,9 @@ maintenanceTicketsRouter.post('/', async (req: Request, res: Response, next: Nex
     const slaBreachAt = sla ? new Date(Date.now() + sla * 3_600_000) : null;
 
     const row = await withOwnerRLS(propertiesPool, ownerId, async client => {
-      const { rows: [cnt] } = await client.query(
-        `SELECT COUNT(*) FROM prop_maintenance_tickets WHERE EXTRACT(YEAR FROM created_at) = EXTRACT(YEAR FROM NOW())`,
-      );
-      const seq = String(parseInt(cnt.count) + 1).padStart(4, '0');
-      const ticketRef = `MNT-${new Date().getFullYear()}-${seq}`;
+      // MAX+1 under a lock, same transaction as the INSERT — COUNT(*)+1 raced
+      // with the WhatsApp webhook and collided on the UNIQUE ticket_ref.
+      const ticketRef = await nextDocNumber(client, 'TICKET_REF');
 
       // Resolve tenant_id from the most direct link available. An explicit
       // tenant_id from the form wins -- lease_id is accepted but the frontend

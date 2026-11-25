@@ -14,6 +14,8 @@ import { enqueueNotification } from '../../lib/notifications';
 import { minioClient, ensureBucket, mediaObjectKey, BUCKET_DOCUMENTS } from '../../lib/minio';
 import { extractPaymentSlip, type PaymentSlipExtract } from '../../lib/rent-payment-ocr';
 import { phoneKey } from '../../lib/phone';
+import { findTenantByPhone } from '../../lib/tenant-lookup';
+import { nextDocNumber } from '../../lib/doc-numbers';
 import type { PoolClient } from 'pg';
 
 export const whatsappWebhookRouter = Router();
@@ -22,6 +24,10 @@ const JAG_OWNER_ID = process.env.JAG_OWNER_ID ?? '95ca3f77-60ba-4a0f-af70-2832b2
 
 const P1_KEYWORDS = ['flood','flooding','burst pipe','fire','no power','no electricity','power cut','break-in','break in','gas leak','roof collapse','sewage','sewerage overflow'];
 const P2_KEYWORDS = ['leak','leaking','broken','not working','stuck','blocked drain','no hot water','pest','rats','roaches','ac not working'];
+// Renewal questions and notice to vacate. Substring match, so a false positive
+// ("I'm leaving the key with my neighbour") only costs a neutral reply and a
+// notification. Deliberately not 'notice' alone — it matches "I noticed a leak".
+const NOTICE_KEYWORDS = ['renew','staying','leaving','vacating','vacate','extend','move out','moving out','give notice','giving notice','notice to quit'];
 
 function suggestPriority(text: string): 'P1' | 'P2' | 'P3' {
   const lower = text.toLowerCase();
@@ -352,6 +358,15 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
   }
 
   await withOwnerRLS(propertiesPool, JAG_OWNER_ID, async client => {
+    // Step 0 — is the sender one of our tenants? Decided before anything below
+    // touches the enquiry table: a tenant is not a lead. Matched on the last 7
+    // digits of phone / phone2 / whatsapp_alt (findTenantByPhone) — Meta sends
+    // '1868…' while tenants are typed '+1-868-…', and the old exact
+    // `pt.phone = $1` missed them, so a tenant reporting a leak or sending a
+    // payment slip was filed as a NEW_LEAD and could get the sales greeting.
+    const tenant = await findTenantByPhone(client, from);
+    const activeLease = tenant?.lease_status === 'ACTIVE' ? tenant : null;
+
     // Step 1 — identify sender, get or create enquiry
     const { rows: [existing] } = await client.query(
       `SELECT enquiry_id, ticket_id FROM prop_whatsapp_messages
@@ -382,7 +397,9 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
       enquiryId = openEnquiry?.id ?? null;
     }
 
-    if (!enquiryId) {
+    // Only a non-tenant becomes a new lead. A tenant's message is logged with no
+    // enquiry (or with the enquiry from when they were a prospect, found above).
+    if (!enquiryId && !tenant) {
       const { rows: [eq] } = await client.query(
         `INSERT INTO prop_enquiries (owner_id, prospect_phone, channel, stage, initial_message)
          VALUES ($1,$2,'WHATSAPP','NEW_LEAD',$3) RETURNING id`,
@@ -474,76 +491,58 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
     }
 
     // Step 4 — intent classification (keyword-based; Ollama optional for future).
-    // Gated on the sender being a matched active tenant — without this, a brand-new
-    // prospect's first message could contain an overlapping word ("I'm leaving my
-    // current place", "you sent me this number") and get silently swallowed by the
-    // maintenance/payment/renewal branches below (which do nothing for non-tenants),
-    // instead of reaching the availability-reply logic in the final else branch.
-    // prop_lease_agreements has no tenant_phone column — phone lives on
-    // prop_property_tenants, joined via tenant_id. This exact wrong-column
-    // query pre-existed in the maintenance-ticket branch below (silently
-    // erroring out and swallowing the message whenever it fired) before this
-    // fix; found while testing the new availability auto-reply.
-    const { rows: [activeLease] } = await client.query(
-      `SELECT u.id, la.id AS lease_id
-       FROM prop_lease_agreements la
-       JOIN prop_units u ON u.id = la.unit_id
-       JOIN prop_property_tenants pt ON pt.id = la.tenant_id
-       WHERE pt.phone = $1 AND la.status = 'ACTIVE' LIMIT 1`,
-      [from],
-    );
+    // Gated on the sender being a matched active tenant (Step 0) — without this, a
+    // brand-new prospect's first message could contain an overlapping word ("I'm
+    // leaving my current place", "you sent me this number") and get swallowed by
+    // the maintenance/payment/notice branches below instead of reaching the
+    // availability-reply logic in the final else branch.
     const lower = (body ?? '').toLowerCase();
     const isMaintenanceKw = Boolean(activeLease) && [...P1_KEYWORDS, ...P2_KEYWORDS].some(k => lower.includes(k));
     const isPaymentKw     = Boolean(activeLease) && ['paid','payment','transferred','sent'].some(k => lower.includes(k));
-    const isRenewalKw     = Boolean(activeLease) && ['renew','staying','leaving','vacating','extend'].some(k => lower.includes(k));
+    const isNoticeKw      = Boolean(activeLease) && NOTICE_KEYWORDS.some(k => lower.includes(k));
     // A tenant proving rent payment almost never captions the photo — gate on
     // "is this an image from a matched active tenant" rather than requiring a
     // payment keyword, or the OCR flow below would only ever fire for the rare
     // captioned slip.
     const isPaymentSlipImage = type === 'image' && Boolean(activeLease) && Boolean(mediaObjectKeyVal);
 
-    if (isMaintenanceKw) {
-      // Auto-create maintenance ticket
+    if (isMaintenanceKw && activeLease) {
+      // Auto-create maintenance ticket, linked to the tenant, lease and property
+      // so it shows on Tenant 360 (it previously carried only unit_id).
       const priority = suggestPriority(body ?? '');
       const sla      = slaHours(priority);
       const slaAt    = sla ? new Date(Date.now() + sla * 3_600_000) : null;
+      const ticketRef = await nextDocNumber(client, 'TICKET_REF');
 
-      const { rows: [cnt] } = await client.query(
-        `SELECT COUNT(*) FROM prop_maintenance_tickets WHERE EXTRACT(YEAR FROM created_at) = EXTRACT(YEAR FROM NOW())`,
+      const { rows: [ticket] } = await client.query(
+        `INSERT INTO prop_maintenance_tickets
+           (owner_id, unit_id, property_id, lease_id, tenant_id, ticket_ref,
+            reported_by_name, reported_by_phone, report_channel,
+            category, description, priority, priority_auto_suggested, sla_hours, sla_breach_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'WHATSAPP','OTHER',$9,$10,$11,$12,$13) RETURNING id, ticket_ref`,
+        [JAG_OWNER_ID, activeLease.unit_id, activeLease.property_id, activeLease.lease_id, activeLease.tenant_id,
+         ticketRef, activeLease.tenant_name, from, body, priority, priority, sla, slaAt],
       );
-      const seq       = String(parseInt(cnt.count) + 1).padStart(4, '0');
-      const ticketRef = `MNT-${new Date().getFullYear()}-${seq}`;
-      const unit = activeLease;
+      ticketId = ticket.id as string;
 
-      if (unit) {
-        const { rows: [ticket] } = await client.query(
-          `INSERT INTO prop_maintenance_tickets
-             (owner_id, unit_id, ticket_ref, reported_by_phone, report_channel,
-              category, description, priority, priority_auto_suggested, sla_hours, sla_breach_at)
-           VALUES ($1,$2,$3,$4,'WHATSAPP','OTHER',$5,$6,$7,$8,$9) RETURNING id, ticket_ref`,
-          [JAG_OWNER_ID, unit.id, ticketRef, from, body, priority, priority, sla, slaAt],
-        );
-        ticketId = ticket.id as string;
+      await client.query(
+        `UPDATE prop_whatsapp_messages SET ticket_id = $1
+         WHERE wa_message_id = $2`,
+        [ticketId, waMessageId],
+      );
 
-        await client.query(
-          `UPDATE prop_whatsapp_messages SET ticket_id = $1
-           WHERE wa_message_id = $2`,
-          [ticketId, waMessageId],
-        );
-
-        await sendTemplate({
-          to: from,
-          templateName: 'jag_mnt_ticket_ack',
-          components: [{ type: 'body', parameters: [
-            { type: 'text', text: 'Tenant' },
-            { type: 'text', text: ticketRef },
-            { type: 'text', text: 'OTHER' },
-            { type: 'text', text: priority },
-            { type: 'text', text: sla ? `${sla}h` : 'N/A' },
-          ]}],
-        }).catch(() => { /* best effort */ });
-      }
-    } else if (isPaymentSlipImage) {
+      await sendTemplate({
+        to: from,
+        templateName: 'jag_mnt_ticket_ack',
+        components: [{ type: 'body', parameters: [
+          { type: 'text', text: activeLease.first_name || activeLease.tenant_name || 'Tenant' },
+          { type: 'text', text: ticketRef },
+          { type: 'text', text: 'OTHER' },
+          { type: 'text', text: priority },
+          { type: 'text', text: sla ? `${sla}h` : 'N/A' },
+        ]}],
+      }).catch(() => { /* best effort */ });
+    } else if (isPaymentSlipImage && activeLease) {
       await handlePaymentSlipImage(client, {
         from, waMessageId, mediaObjectKey: mediaObjectKeyVal as string, ocrResult,
         leaseId: activeLease.lease_id as string, enquiryId, ticketId,
@@ -561,8 +560,35 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
         body: `${from} said they paid but sent no payment-slip photo — check the WhatsApp inbox.`,
         payload: { module: 'PROPERTIES', kind: 'RENT_PAYMENT_CLAIM' },
       });
-    } else if (isRenewalKw) {
-      logger.info({ entity: 'WHATSAPP_WEBHOOK', action: 'RENEWAL_RESPONSE_FLAG', from });
+    } else if (isNoticeKw && activeLease) {
+      // Renewal question or notice to vacate. This used to only write a log
+      // line — no reply, no notification — so "I'm moving out end of next month"
+      // vanished. The lease's FORM OF NOTICE clause (lib/lease-pdf.ts) makes a
+      // WhatsApp message with a read receipt valid formal notice, so the date it
+      // arrived matters. The reply is deliberately neutral: it acknowledges
+      // receipt without accepting or confirming anything.
+      const replyBody = `Thanks — we've received your message about your tenancy. Robert will be in touch with you shortly.`;
+      const result = await sendText({ to: from, body: replyBody }).catch(() => null);
+      await logOutbound(client, { to: from, messageType: 'TEXT', body: replyBody, enquiryId, ticketId, result });
+      const receivedOn = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Port_of_Spain' }).format(new Date());
+      void enqueueNotification({
+        tier: 1,
+        title: 'WhatsApp: tenant message about renewal / moving out',
+        body: `${activeLease.tenant_name}${activeLease.unit_number ? ` (Unit ${activeLease.unit_number})` : ''} wrote on ${receivedOn}: "${(body ?? '').slice(0, 300)}". ` +
+          `If this is notice to vacate, the lease counts a WhatsApp message as formal notice — note the date.`,
+        payload: { module: 'PROPERTIES', kind: 'TENANT_NOTICE', lease_id: activeLease.lease_id, tenant_id: activeLease.tenant_id },
+      });
+    } else if (tenant) {
+      // A tenant (current or former) with nothing the keyword branches handle —
+      // never the prospect greeting / unit list below. No auto-reply either:
+      // tenants message Robert directly ("ok thanks", photos) and a bot answer
+      // to each would be noise. Just make sure he sees it.
+      void enqueueNotification({
+        tier: 2,
+        title: `WhatsApp: message from ${activeLease ? 'tenant' : 'former tenant'} ${tenant.tenant_name}`,
+        body: `${tenant.tenant_name}${tenant.unit_number ? ` (Unit ${tenant.unit_number})` : ''}: ${(body ?? (mediaObjectKeyVal ? '[attachment]' : '')).slice(0, 200)}`,
+        payload: { module: 'PROPERTIES', kind: 'TENANT_MESSAGE', tenant_id: tenant.tenant_id },
+      });
     } else if (enquiryId) {
       // Send the greeting menu only once per enquiry — without this guard,
       // every subsequent message that doesn't match a keyword (e.g. a plain

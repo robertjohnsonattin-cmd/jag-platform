@@ -4,7 +4,7 @@ import type {
   RentPayment, RentReceipt, UtilityBill, VendorInvoice, VendorInvoiceAllocation, ExpiringDocument, Lease, Mortgage,
   PropertyTaxRecord, Inspection, ArrearsRecord, LeaseExpiryRecord,
   FinancialSummary, PropertyDocument, UtilityAccount, Unit, UnitListRow, UnitPhoto, PropertyValuationHistory,
-  TenantDocument, TenantDocType,
+  TenantDocument, TenantDocType, LeasePatch, LeaseUpdateResult, LeaseEndResult,
 } from '../types/properties'
 
 function qs(params?: Record<string, string | number | undefined>): string {
@@ -211,14 +211,14 @@ export const propertiesApi = {
   getFinancialSummary: (propertyId: string) =>
     api.get<FinancialSummary>(`/properties/${propertyId}/financial-summary`),
 
-  // ── Deposit Refund ───────────────────────────────────────────────────────────
-  refundDeposit: (propertyId: string, leaseId: string, body: {
-    refunded_amount: number
-    deductions: number
-    refund_date: string
-    notes?: string
-    idempotency_key: string
-  }) => api.patch<Lease>(`/properties/${propertyId}/leases/${leaseId}/refund-deposit`, body),
+  // ── Lease corrections / ending (routes/properties/lease-changes.ts) ─────────
+  // The old lease-row refundDeposit is gone: that endpoint never worked, and
+  // deposit returns belong to Money → Deposits (prop_deposits).
+  updateLease: (propertyId: string, leaseId: string, body: LeasePatch) =>
+    api.patch<LeaseUpdateResult>(`/properties/${propertyId}/leases/${leaseId}`, body),
+
+  endLease: (propertyId: string, leaseId: string, body: { end_date: string; outcome?: 'EXPIRED' | 'TERMINATED'; note?: string }) =>
+    api.post<LeaseEndResult>(`/properties/${propertyId}/leases/${leaseId}/end`, body),
 
   // ── Documents ────────────────────────────────────────────────────────────────
   getDocuments: (propertyId: string) =>

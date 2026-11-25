@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # JAG Properties — Missed payment D+1 notice
 #
-# Runs daily at 09:00 UTC (05:00 TT). Finds rent periods where due_date was
+# Runs daily at 13:00 UTC (09:00 TT) — was 09:00 UTC / 05:00 TT until 2026-11-25; edit the VM crontab to match. Finds rent periods where due_date was
 # yesterday and no payment was recorded, sends jag_rent_missed_d1 template.
 # Updates missed_d1_sent_at to prevent duplicate sends.
 #
 # ── SETUP (run once) ──────────────────────────────────────────────────────────
-#   (crontab -l 2>/dev/null; echo "0 9 * * * . /opt/jag/jag-infra/.cron-secrets && bash /opt/jag/jag-infra/scripts/rent-missed-d1.sh >> /var/log/jag-rent-missed.log 2>&1") | crontab -
+#   (crontab -l 2>/dev/null; echo "0 13 * * * . /opt/jag/jag-infra/.cron-secrets && bash /opt/jag/jag-infra/scripts/rent-missed-d1.sh >> /var/log/jag-rent-missed.log 2>&1") | crontab -
 #
 # ── MANUAL RUN ───────────────────────────────────────────────────────────────
 #   KC_CRON_CLIENT_SECRET=<jag-cron-service-client-secret> bash /opt/jag/jag-infra/scripts/rent-missed-d1.sh

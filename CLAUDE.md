@@ -22,6 +22,7 @@ context small. Splitting happened 2026-07-27; nothing was deleted, only moved.
 | Touch leases, tenants, receipts, the tenancy chain | `docs/rules/properties.md` |
 | Build any React component | `docs/rules/frontend.md` (theme tokens, `lib/modules.ts` registry, `localISODate`, phone patterns) |
 | Rethink UX / ease of data entry, or wonder why the shell looks the way it does | `docs/ux-review-2026-10.md` |
+| Change anything in the leasing / tenancy flow, or ask what is known broken in it | `docs/leasing-audit-2026-11.md` (findings 2026-11-24; the §2 bugs were fixed 2026-11-25, the rest is still open) |
 | Write a new API route | `docs/rules/api-conventions.md` |
 | Touch GPS / trackers / VMS | `docs/rules/vehicles-gps.md` |
 | Touch Lifestyle, Biometrics, medical records, AI coach | `docs/rules/health-medical.md` |
@@ -272,6 +273,13 @@ so they must not depend on remembering to open a file. Full detail is one `Read`
 ## OPEN ITEMS
 
 Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELOG.md`**.
+
+- **Leasing audit (2026-11-24): everything in its §2 (the 8 live bugs and the smaller items) is fixed in code (2026-11-25) and tested, but NOT deployed and NOT committed.** No migration is needed; it's an API + frontend deploy.
+  - **After deploying, Robert edits the VM crontab by hand** to move the tenant-facing crons to 08:00–09:00 TT (`docs/ops-scripts.md`), and checks that `rent-arrears-escalation.sh` is installed.
+  - **Expect after deploy:** the morning brief's late count rises, because every unpaid month past due is now LATE. The first escalation run may also queue approvals for months 7–20 days overdue; review them before approving.
+  - **Still open:** the structural gaps (no lease lifecycle, no rent ledger, renewals unreachable — §4 of the audit) and the rest of §3–§6.
+  - **Landlord Business Surcharge Q4 is due 31 Dec 2026.**
+  - Detail: `docs/leasing-audit-2026-11.md`
 
 - **WebAuthn device registration (Brian, Wife)** — PENDING; each needs an in-person browser session at `https://auth.jagcorporate.com/realms/jag/account`; no fingerprint reader required — Windows Hello PIN works on any Windows 10/11 machine
 

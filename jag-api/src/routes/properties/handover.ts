@@ -16,6 +16,7 @@ import { generateConditionReportPdf, type ConditionSignField, type ConditionItem
 import { createSigningSubmission } from '../../lib/documenso';
 import { getPaymentDetails } from '../../lib/payment-config';
 import { getObjectStream, BUCKET_SIGNED_DOCUMENTS } from '../../lib/minio';
+import { checklistLease } from '../../lib/tenant-lookup';
 import PDFDocument from 'pdfkit';
 
 export const handoverRouter = Router();
@@ -192,57 +193,66 @@ handoverRouter.patch('/:id', async (req: Request, res: Response, next: NextFunct
     }
     vals.push(id); vals.push(ownerId);
 
-    const row = await withOwnerRLS(propertiesPool, ownerId, async client => {
+    const result = await withOwnerRLS(propertiesPool, ownerId, async client => {
+      // Read the pre-update completion state in the same transaction, so the
+      // side effects below fire only on the save that actually completes the
+      // checklist — not again every time a completed checklist is re-saved
+      // (an EXIT re-save would re-blast jag_adv_new_listing to past enquirers).
+      const { rows: [before] } = await client.query(
+        `SELECT completed_at FROM prop_handover_checklists WHERE id = $1 AND owner_id = $2 FOR UPDATE`,
+        [id, ownerId],
+      );
+      if (!before) return null;
       const { rows } = await client.query(
         `UPDATE prop_handover_checklists SET ${sets.join(', ')}
          WHERE id = $${vals.length - 1} AND owner_id = $${vals.length} RETURNING *`,
         vals,
       );
-      return rows[0] ?? null;
+      const updated = rows[0] ?? null;
+      return updated ? { row: updated, justCompleted: before.completed_at == null && updated.completed_at != null } : null;
     });
-    if (!row) return void res.status(404).json(err('Checklist not found', 'NOT_FOUND'));
+    if (!result) return void res.status(404).json(err('Checklist not found', 'NOT_FOUND'));
+    const { row, justCompleted } = result;
 
     // Auto-list unit when EXIT handover is signed off — fires jag_adv_new_listing to past enquirers
-    if (body.completed_at && row.type === 'EXIT') {
+    if (justCompleted && row.type === 'EXIT') {
       triggerAutoListing(ownerId, String(row.unit_id)).catch(e =>
         logger.warn({ entity: 'PROPERTIES', action: 'AUTO_LIST_FAILED', unit_id: row.unit_id, error_message: (e as Error).message }),
       );
     }
 
-    // JAG_ONB_003 — welcome pack on ENTRY handover completion
-    if (body.completed_at && row.type === 'ENTRY') {
-      const lease = await withOwnerRLS(propertiesPool, ownerId, async client => {
-        const { rows: [la] } = await client.query(
-          `SELECT la.tenant_phone, la.tenant_name, la.rent_amount_ttd,
-                  u.unit_number, p.name AS property_name
-           FROM prop_lease_agreements la
-           JOIN prop_units u ON u.id = la.unit_id
-           LEFT JOIN prop_properties p ON p.id = u.property_id
-           WHERE la.unit_id = $1 AND la.status = 'ACTIVE' LIMIT 1`,
-          [row.unit_id],
-        );
-        return la ?? null;
-      });
-      if (lease?.tenant_phone) {
-        const mgr   = process.env.JAG_MANAGER_NAME ?? 'Robert';
-        const phone = process.env.JAG_MANAGER_PHONE ?? process.env.JAG_OWNER_PHONE ?? '';
-        const pay   = getPaymentDetails();
-        sendTemplate({
-          to: lease.tenant_phone,
-          templateName: 'jag_onb_welcome_pack',
-          components: [{ type: 'body', parameters: [
-            { type: 'text', text: lease.tenant_name ?? 'Tenant' },
-            { type: 'text', text: lease.property_name ?? '' },
-            { type: 'text', text: lease.unit_number ?? '' },
-            { type: 'text', text: `TTD $${parseFloat(String(lease.rent_amount_ttd ?? 0)).toFixed(2)}` },
-            { type: 'text', text: pay.payee },
-            { type: 'text', text: pay.bank },
-            { type: 'text', text: pay.acctType },
-            { type: 'text', text: pay.acctNo },
-            { type: 'text', text: mgr },
-            { type: 'text', text: phone },
-          ]}],
-        }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_WELCOME_PACK_FAILED', error_message: (e as Error).message }));
+    // JAG_ONB_003 — welcome pack on ENTRY handover completion. The checklist is
+    // already saved: a failed lookup or send is logged, never returned as an
+    // error. (The old lookup read tenant_phone / tenant_name / rent_amount_ttd
+    // off prop_lease_agreements — none exist — so it failed on every completion
+    // and the welcome pack never went out. See checklistLease().)
+    if (justCompleted && row.type === 'ENTRY') {
+      try {
+        const lease = await withOwnerRLS(propertiesPool, ownerId, client =>
+          checklistLease(client, { lease_id: row.lease_id, tenant_id: row.tenant_id, unit_id: row.unit_id }));
+        if (lease?.tenant_phone) {
+          const mgr   = process.env.JAG_MANAGER_NAME ?? 'Robert';
+          const phone = process.env.JAG_MANAGER_PHONE ?? process.env.JAG_OWNER_PHONE ?? '';
+          const pay   = getPaymentDetails();
+          sendTemplate({
+            to: lease.tenant_phone,
+            templateName: 'jag_onb_welcome_pack',
+            components: [{ type: 'body', parameters: [
+              { type: 'text', text: lease.tenant_name ?? 'Tenant' },
+              { type: 'text', text: lease.property_name ?? '' },
+              { type: 'text', text: lease.unit_number ?? '' },
+              { type: 'text', text: `TTD $${parseFloat(String(lease.monthly_rent ?? 0)).toFixed(2)}` },
+              { type: 'text', text: pay.payee },
+              { type: 'text', text: pay.bank },
+              { type: 'text', text: pay.acctType },
+              { type: 'text', text: pay.acctNo },
+              { type: 'text', text: mgr },
+              { type: 'text', text: phone },
+            ]}],
+          }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_WELCOME_PACK_FAILED', error_message: (e as Error).message }));
+        }
+      } catch (e) {
+        logger.warn({ entity: 'PROPERTIES', action: 'WA_WELCOME_PACK_LOOKUP_FAILED', record_id: row.id, error_message: (e as Error).message });
       }
     }
 

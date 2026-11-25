@@ -5,6 +5,54 @@
 ### Landlord identity on tenant-facing documents (session 40)
 Tenancy agreements and receipts are legally with **Robert Johnson-Attin personally**, not "JAG Properties" as an entity — the lease PDF (`lib/lease-pdf.ts`) has always named him as Landlord. Receipts (rent + deposit, both PDF/HTML and WhatsApp text/templates) must show a "Landlord: Robert Johnson-Attin" line — the JAG Properties brand/logo can stay as the header, but the legal party must be named. Any new tenant-facing document (new receipt type, new template) should follow this pattern from the start.
 
+### `prop_lease_agreements` has no tenant contact or rent-amount columns (audit 2026-11-24, fixed 2026-11-25)
+The lease has no `tenant_phone`, `tenant_name`, `rent_amount_ttd` or `last_modified_by` columns. Contact details live on
+`prop_property_tenants` (join on `tenant_id`), and rent is `monthly_rent`. This mistake was fixed twice before (rent-schedule
+`send-reminders` and the webhook's active-lease lookup). The 2026-11-24 audit found **four more**: the `deposits.ts` receipt
+fallback, `deposits.ts` reconcile, the `handover.ts` ENTRY welcome pack, and the lease-row refund-deposit. The same sweep found
+queries against two *dropped tables*: `prop_maintenance_requests` (financial summary, property delete) and `prop_insurance`
+(property delete). PostgreSQL rejects an unknown column or table at parse time, so these failed on **every** call. Where
+the query ran in its own `withOwnerRLS` *after* the write had committed, the save succeeded while the screen showed an
+error, and a retry could duplicate the record.
+
+**Rules:**
+- Use the lookups in `src/lib/tenant-lookup.ts`, which `__tests__/leasing-fixes.test.ts` runs against a schema built from
+  every migration. A new query against the lease table gets the same test.
+- Anything that runs *after* a committed write (WhatsApp, notifications, approvals) goes in its own `try/catch` and logs
+  on failure. It must never turn a saved write into an error response.
+- When you fix one instance, grep for the rest.
+
+### Never delete a lease that has history — end it (2026-11-25)
+`ON DELETE CASCADE` from `prop_lease_agreements` reaches `prop_rent_schedule` (and from there `prop_rent_bank_matches`) and
+`prop_renewal_notices`, so deleting a lease used to destroy paid periods, receipt numbers and payment slips. It also used
+to be the only way to mark a unit vacant. `deleteLeaseTx` now refuses (409 + `blocking`) once a lease has any money
+history or a signed agreement. Use **End lease** (`endLeaseTx`) for a move-out and **Edit lease** (`updateLeaseTx`) for a
+correction to an unsigned lease (`routes/properties/lease-changes.ts`). Anything new that is a child of a lease must be
+added to `deleteLeaseTx`'s blocking check if losing it would lose a record of something that happened.
+
+### Document numbers: `nextDocNumber()`, inside the writing transaction (2026-11-25)
+Rent receipts, deposit receipts and maintenance ticket refs come from `src/lib/doc-numbers.ts`. Never use `COUNT(*)`: the
+rent-receipt version repeated numbers outright, and the others raced. Call it with the same client as the INSERT/UPDATE
+that stores the number, because the advisory lock lasts until COMMIT. A new numbered document type gets an entry in
+`DOC_TYPES` there.
+
+### Receipts and other hand-built HTML escape every stored value (2026-11-25)
+The rent and deposit receipts are HTML strings opened as a blob in a tab the app itself opened (`api/client.ts` `openHtml`),
+so markup inside a stored value runs with the app's origin. Tenant names come from the public application form, and payment
+references can come from OCR of a tenant's slip photo. Wrap **every** interpolated value in `escapeHtml()` (`src/lib/html.ts`),
+system-generated ones included, and print DATE columns with `isoDate()` (`docs/rules/db-rls.md`).
+
+### Recording rent: one payment per month, LATE is a sweep (2026-11-25)
+- `recordRentPayment()` locks the month's row. The same payment sent again (amount, date, method, reference) is a replay:
+  200, `replayed: true`, no new receipt number, no second WhatsApp receipt. A different payment on a PAID month is 409
+  `ALREADY_PAID`, and any payment on a WAIVED month is 409 `PERIOD_WAIVED`. A PARTIAL month still takes a new amount that
+  **replaces** the old one. A real per-payment key needs the tenant ledger (audit §4.2), not a column on the month.
+- LATE is set by `markLatePeriods()` (every UPCOMING/REMINDER_SENT month past its due date), which the D+1 and escalation
+  endpoints run first. **Never set a status inside a message send.** The old D+1 code did that, so a failed send meant the
+  month was never late, never in the brief's count, and never escalated.
+- Anything sent to a tenant about being late skips a month with `ocr_review_needed` (they've sent a slip; Robert hasn't
+  looked yet).
+
 ### Tenant record — full tenancy-chain linking (session 44)
 Robert asked why a deposit taken right after application approval (before a lease existed) wasn't sending its receipt or showing under the Tenant record. That one question turned into a systematic sweep — asked "check the same gap" module by module across the whole tenancy flow — and the same underlying gap recurred independently in **seven** record types, each needing a slightly different fix depending on whether the data link existed at all:
 
@@ -122,9 +170,10 @@ cheap way to be sure. Note also that `GET /properties/rent-schedule` filters by
 per-property view has to fan out per lease.
 
 **But generating it is not free of side effects (noted 2026-11-24):** the rent reminder
-crons WhatsApp the tenant from the business number at `due_date <= today + 5 days` and
-again at D-1. Generate a schedule for a lease starting next week and the tenant gets a
-rent reminder within days — before they have signed or paid a deposit. And `POST
+crons WhatsApp the tenant from the business number exactly 5 days before each due date
+(once; until 2026-11-25 it was every day from D-5 until paid) and again at D-1. Generate
+a schedule for a lease starting next week and the tenant gets a rent reminder within
+days — before they have signed or paid a deposit. And `POST
 /:propertyId/leases` inserts the lease as **`ACTIVE` immediately** (there is no draft
 status) and flips `is_rented` on the property and unit. So for a not-yet-signed tenancy:
 create the lease (to generate the agreement PDF), but generate the schedule only once the
@@ -161,6 +210,12 @@ an open enquiry** for the same last-7 key rather than blind-inserting a second r
 (`enquiries.ts` POST returns `merged: true`; `whatsapp-webhook.ts` NEW_LEAD reuse and
 `viewings.ts` public screening reuse the same key) — this only prevents *future* splits;
 existing duplicate `prop_enquiries` rows are not auto-merged.
+
+**Tenant detection on inbound WhatsApp (2026-11-25):** the webhook decides "is this a tenant?" with
+`findTenantByPhone()` (`src/lib/tenant-lookup.ts`): the last-7 key across `phone`, `phone2` and `whatsapp_alt`, ACTIVE lease
+first. It runs **before** the enquiry step. It used to be an exact `pt.phone = $1` that ran after it, so tenants typed as
+`+1-868-…` were treated as prospects: filed as NEW_LEAD, sent the unit-list greeting, no slip OCR, no ticket. A tenant never gets a new
+enquiry row now. Several tenant rows can share a number (test records do), so an exact full-digit match on `phone` wins ties.
 
 ### Two intake paths into prop_property_tenants, only one links the application (session 2026-07-30)
 `POST /applications/:id/create-tenant` creates a tenant and backfills `prop_applications.tenant_id`.

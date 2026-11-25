@@ -36,5 +36,12 @@ Any `UPDATE` on an RLS-protected table run on a pool connection **without** firs
 ### node-pg numeric types
 PostgreSQL `numeric` / `decimal` columns arrive in Node.js as **strings**, not numbers. Always wrap with `parseFloat(String(value ?? 0))` before arithmetic — using `+` on two pg numeric values concatenates strings instead of adding numbers.
 
+### node-pg DATE columns arrive as JS `Date` objects (found 2026-11-25)
+No `pg.types.setTypeParser` is configured, so a `DATE` column comes back as a JS `Date` at local midnight. Interpolated into
+a string it prints `Fri Jan 03 2042 00:00:00 GMT+0000 (Coordinated Universal Time)`; inside JSON (e.g. WhatsApp template
+parameters) it becomes `2042-01-03T00:00:00.000Z`. Both reached tenants: the rent receipt's Date row and four WhatsApp texts.
+**Rule:** format with `isoDate()` from `src/lib/html.ts` before printing a DATE anywhere a person reads it, or select it as
+`col::text`. Request bodies (Zod-validated `YYYY-MM-DD` strings) are already strings and are fine.
+
 ### Dashboard query limits
 `jag-web/src/pages/Dashboard.tsx` requests properties with `limit: 100` (backend max is 500 per `PropertiesQuerySchema`). Never raise Dashboard limit above 500 without also raising the backend Zod schema.

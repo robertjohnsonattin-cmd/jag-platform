@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # JAG Properties — Rent reminder sender (D-5 and D-1)
 #
-# Runs daily at 07:00 UTC (03:00 TT). Sends:
+# Runs daily at 12:00 UTC (08:00 TT) — was 07:00 UTC / 03:00 TT until 2026-11-25; the VM crontab must be edited by hand to match (docs/ops-scripts.md). Sends:
 #   - jag_rent_reminder_d5  — 5 days before due date (UPCOMING periods)
 #   - jag_rent_reminder_d1  — 1 day before due date  (UPCOMING or REMINDER_SENT)
 # Each endpoint deduplicates via timestamp columns so duplicates are never sent.
 #
 # ── SETUP (run once) ──────────────────────────────────────────────────────────
-#   (crontab -l 2>/dev/null; echo "0 7 * * * . /opt/jag/jag-infra/.cron-secrets && bash /opt/jag/jag-infra/scripts/rent-reminders.sh >> /var/log/jag-rent-reminders.log 2>&1") | crontab -
+#   (crontab -l 2>/dev/null; echo "0 12 * * * . /opt/jag/jag-infra/.cron-secrets && bash /opt/jag/jag-infra/scripts/rent-reminders.sh >> /var/log/jag-rent-reminders.log 2>&1") | crontab -
 #
 # ── MANUAL RUN ───────────────────────────────────────────────────────────────
 #   KC_CRON_CLIENT_SECRET=<jag-cron-service-client-secret> bash /opt/jag/jag-infra/scripts/rent-reminders.sh

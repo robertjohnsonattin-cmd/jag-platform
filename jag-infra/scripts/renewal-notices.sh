@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # JAG Properties — Lease renewal notice sender
 #
-# Runs daily at 08:00 UTC (04:00 TT). Checks all active leases and sends
+# Runs daily at 13:00 UTC (09:00 TT) — was 08:00 UTC / 04:00 TT until 2026-11-25; edit the VM crontab to match. Checks all active leases and sends
 # WhatsApp renewal notice templates at D-60, D-30, and D-14 milestones.
 # Server-side tracks which notices have been sent to prevent duplicates.
 # Also creates prop_renewal_notices rows if they don't exist yet.
 #
 # ── SETUP (run once) ──────────────────────────────────────────────────────────
-#   (crontab -l 2>/dev/null; echo "0 8 * * * . /opt/jag/jag-infra/.cron-secrets && bash /opt/jag/jag-infra/scripts/renewal-notices.sh >> /var/log/jag-renewal-notices.log 2>&1") | crontab -
+#   (crontab -l 2>/dev/null; echo "0 13 * * * . /opt/jag/jag-infra/.cron-secrets && bash /opt/jag/jag-infra/scripts/renewal-notices.sh >> /var/log/jag-renewal-notices.log 2>&1") | crontab -
 #
 # ── MANUAL RUN ───────────────────────────────────────────────────────────────
 #   KC_CRON_CLIENT_SECRET=<jag-cron-service-client-secret> bash /opt/jag/jag-infra/scripts/renewal-notices.sh

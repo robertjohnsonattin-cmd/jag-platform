@@ -23,6 +23,7 @@ import { createSigningSubmission } from '../../lib/documenso';
 import { sendTemplate } from '../../lib/whatsapp';
 import { getPaymentDetails } from '../../lib/payment-config';
 import { calculateFirstPeriodRent } from './rent-schedule';
+import { deleteLeaseTx, updateLeaseTx, endLeaseTx } from './lease-changes';
 import multer from 'multer';
 import { minioClient, ensureBucket, getObjectStream, mediaObjectKey, BUCKET_DOCUMENTS, BUCKET_SIGNED_DOCUMENTS } from '../../lib/minio';
 import PDFDocument from 'pdfkit';
@@ -912,14 +913,30 @@ propertiesRouter.post('/:propertyId/leases/:leaseId/send-for-signing', async (re
   } catch (e) { next(e); }
 });
 
+// Shared error mapping for the three lease-change routes below (lease-changes.ts
+// throws Error objects carrying { status, code, blocking? }).
+function leaseChangeError(res: Response, next: NextFunction, e: unknown): void {
+  const ex = e as { status?: number; code?: string; message: string; blocking?: Record<string, number> };
+  if (ex.status && [404, 409, 422].includes(ex.status)) {
+    res.status(ex.status).json({ success: false, data: null, error: ex.message, code: ex.code, ...(ex.blocking ? { blocking: ex.blocking } : {}) });
+    return;
+  }
+  next(e);
+}
+
+const LeasePathParams = z.object({ propertyId: z.string().uuid(), leaseId: z.string().uuid() });
+const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
 // ── DELETE /properties/:propertyId/leases/:leaseId ───────────────────────────
-// Owner only. Hard deletes a lease and its rent payments if no blocking conditions.
+// Owner only. For a lease created by mistake: refused (409, with the records
+// that block it) once it has any payment history or a signed agreement — use
+// End lease for those. See lease-changes.ts.
 
 propertiesRouter.delete('/:propertyId/leases/:leaseId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     if (!req.rlsCtx.isOwner) { err(res, 403, 'FORBIDDEN', 'This action requires Owner role.'); return; }
 
-    const paramParsed = z.object({ propertyId: z.string().uuid(), leaseId: z.string().uuid() }).safeParse(req.params);
+    const paramParsed = LeasePathParams.safeParse(req.params);
     if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
 
     const { propertyId, leaseId } = paramParsed.data;
@@ -927,41 +944,82 @@ propertiesRouter.delete('/:propertyId/leases/:leaseId', async (req: Request, res
 
     const client = await propertiesPool.connect();
     try {
-      await withOwnerRLS(client, req.rlsCtx, async (c) => {
-        const lease = await c.query(
-          `SELECT id, unit_id FROM prop_lease_agreements WHERE id = $1 AND property_id = $2`,
-          [leaseId, propertyId],
-        ).then(r => r.rows[0] ?? null);
-        if (!lease) throw Object.assign(new Error('Lease not found.'), { status: 404, code: 'LEASE_NOT_FOUND' });
-
-        // Cascade rent payments — they are child records of the lease
-        await c.query(`DELETE FROM prop_rent_payments WHERE lease_id = $1`, [leaseId]);
-        await c.query(`DELETE FROM prop_lease_agreements WHERE id = $1`, [leaseId]);
-
-        // This lease's own unit is now vacant regardless of other units in the property
-        if (lease.unit_id) {
-          await c.query(`UPDATE prop_units SET is_rented = false WHERE id = $1`, [lease.unit_id]);
-        }
-
-        // Update property-level is_rented flag if no active leases remain
-        const remaining = await c.query(
-          `SELECT count(*) FROM prop_lease_agreements WHERE property_id = $1 AND status = 'ACTIVE'`,
-          [propertyId],
-        ).then(r => Number(r.rows[0].count));
-        if (remaining === 0) {
-          await c.query(`UPDATE prop_properties SET is_rented = false WHERE id = $1`, [propertyId]);
-        }
-      });
-
+      await withOwnerRLS(client, req.rlsCtx, (c) => deleteLeaseTx(c, propertyId, leaseId));
       logger.info({ entity: 'PROPERTIES', action: 'LEASE_DELETED', user_id: ownerId, record_id: leaseId });
       await auditLog(ownerId, 'Lease', 'DELETE', leaseId, { property_id: propertyId });
       ok(res, { deleted: true, id: leaseId });
     } finally { client.release(); }
-  } catch (e: unknown) {
-    const ex = e as { status?: number; code?: string; message: string };
-    if (ex.status === 404) { err(res, 404, 'LEASE_NOT_FOUND', ex.message); return; }
-    next(e);
-  }
+  } catch (e: unknown) { leaseChangeError(res, next, e); }
+});
+
+// ── PATCH /properties/:propertyId/leases/:leaseId ────────────────────────────
+// Owner only. Corrects a lease that hasn't been signed (a signed one: notes
+// only). If rent, dates or due day change and a rent schedule exists, the
+// periods nothing has happened on yet are rebuilt; paid / LATE / slip-carrying
+// periods are kept as they are.
+
+const UpdateLeaseSchema = z.object({
+  lease_type:          z.enum(['RESIDENTIAL', 'COMMERCIAL', 'SHORT_TERM', 'OTHER']).optional(),
+  start_date:          IsoDate.optional(),
+  end_date:            IsoDate.nullable().optional(),
+  monthly_rent:        z.number().positive().optional(),
+  security_deposit:    z.number().min(0).optional(),
+  payment_due_day:     z.number().int().min(1).max(28).optional(),
+  late_fee_type:       z.enum(['NONE', 'FIXED', 'PERCENT']).optional(),
+  late_fee_value:      z.number().min(0).optional(),
+  late_fee_grace_days: z.number().int().min(0).optional(),
+  notes:               z.string().max(4000).nullable().optional(),
+}).strict();
+
+propertiesRouter.patch('/:propertyId/leases/:leaseId', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (!req.rlsCtx.isOwner) { err(res, 403, 'FORBIDDEN', 'This action requires Owner role.'); return; }
+    const paramParsed = LeasePathParams.safeParse(req.params);
+    if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
+    const bodyParsed = UpdateLeaseSchema.safeParse(req.body);
+    if (!bodyParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
+
+    const { propertyId, leaseId } = paramParsed.data;
+    const { userId: ownerId } = req.rlsCtx;
+    const client = await propertiesPool.connect();
+    try {
+      const result = await withOwnerRLS(client, req.rlsCtx, (c) => updateLeaseTx(c, ownerId, propertyId, leaseId, bodyParsed.data));
+      logger.info({ entity: 'PROPERTIES', action: 'LEASE_UPDATED', user_id: ownerId, record_id: leaseId, schedule: result.schedule });
+      await auditLog(ownerId, 'Lease', 'UPDATE', leaseId, { property_id: propertyId, changes: bodyParsed.data, schedule: result.schedule });
+      ok(res, result);
+    } finally { client.release(); }
+  } catch (e: unknown) { leaseChangeError(res, next, e); }
+});
+
+// ── POST /properties/:propertyId/leases/:leaseId/end ─────────────────────────
+// Owner only. Records a move-out that has happened: status EXPIRED/TERMINATED,
+// end_date = the last day, rent periods after it waived, occupancy recomputed.
+// Every record stays. This is what Delete used to be (mis)used for.
+
+const EndLeaseSchema = z.object({
+  end_date: IsoDate,
+  outcome:  z.enum(['EXPIRED', 'TERMINATED']).optional(),
+  note:     z.string().max(500).optional(),
+}).strict();
+
+propertiesRouter.post('/:propertyId/leases/:leaseId/end', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (!req.rlsCtx.isOwner) { err(res, 403, 'FORBIDDEN', 'This action requires Owner role.'); return; }
+    const paramParsed = LeasePathParams.safeParse(req.params);
+    if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
+    const bodyParsed = EndLeaseSchema.safeParse(req.body);
+    if (!bodyParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
+
+    const { propertyId, leaseId } = paramParsed.data;
+    const { userId: ownerId } = req.rlsCtx;
+    const client = await propertiesPool.connect();
+    try {
+      const result = await withOwnerRLS(client, req.rlsCtx, (c) => endLeaseTx(c, propertyId, leaseId, bodyParsed.data));
+      logger.info({ entity: 'PROPERTIES', action: 'LEASE_ENDED', user_id: ownerId, record_id: leaseId, waived_periods: result.waived_periods });
+      await auditLog(ownerId, 'Lease', 'END', leaseId, { property_id: propertyId, ...bodyParsed.data, waived_periods: result.waived_periods });
+      ok(res, result);
+    } finally { client.release(); }
+  } catch (e: unknown) { leaseChangeError(res, next, e); }
 });
 
 // ── GET /properties/:propertyId/rent-payments ─────────────────────────────────
@@ -1072,20 +1130,33 @@ propertiesRouter.get('/:id/financial-summary', async (req: Request, res: Respons
         if (prop.rows.length === 0) return null;
 
         const [rentRes, maintRes, utilRes, invoiceRes, mortgageRes] = await Promise.all([
-          // Rent collected last 12 months
+          // Rent collected last 12 months. prop_rent_schedule is the source of
+          // truth (Money → Rent, Quick Rent, WhatsApp-slip confirms);
+          // prop_rent_payments is the older property-detail system, kept in the
+          // sum so rent recorded there isn't dropped until it is retired.
           c.query<{ total: string }>(`
-            SELECT COALESCE(SUM(rp.amount_paid), 0) AS total
-            FROM   prop_rent_payments rp
-            JOIN   prop_lease_agreements la ON la.id = rp.lease_id
-            WHERE  la.property_id = $1
-              AND  rp.payment_date >= CURRENT_DATE - INTERVAL '12 months'`, [id]),
-          // Maintenance actual costs last 12 months (completed)
+            SELECT
+              (SELECT COALESCE(SUM(rs.paid_amount_ttd), 0)
+                 FROM prop_rent_schedule rs
+                 JOIN prop_lease_agreements la ON la.id = rs.lease_id
+                WHERE la.property_id = $1
+                  AND rs.paid_amount_ttd IS NOT NULL
+                  AND rs.paid_date >= CURRENT_DATE - INTERVAL '12 months')
+            + (SELECT COALESCE(SUM(rp.amount_paid), 0)
+                 FROM prop_rent_payments rp
+                 JOIN prop_lease_agreements la ON la.id = rp.lease_id
+                WHERE la.property_id = $1
+                  AND rp.payment_date >= CURRENT_DATE - INTERVAL '12 months') AS total`, [id]),
+          // Maintenance actual costs last 12 months (resolved). Read
+          // prop_maintenance_requests until migration 036 dropped it, after
+          // which this whole endpoint failed on every call.
           c.query<{ total: string }>(`
-            SELECT COALESCE(SUM(actual_cost), 0) AS total
-            FROM   prop_maintenance_requests
-            WHERE  property_id = $1
-              AND  status IN ('COMPLETED','CLOSED')
-              AND  completed_date >= CURRENT_DATE - INTERVAL '12 months'`, [id]),
+            SELECT COALESCE(SUM(t.cost_ttd), 0) AS total
+            FROM   prop_maintenance_tickets t
+            LEFT JOIN prop_units u ON u.id = t.unit_id
+            WHERE  COALESCE(t.property_id, u.property_id) = $1
+              AND  t.status IN ('RESOLVED','CLOSED')
+              AND  t.resolved_at >= CURRENT_DATE - INTERVAL '12 months'`, [id]),
           // Utility bills last 12 months
           c.query<{ total: string }>(`
             SELECT COALESCE(SUM(amount + vat_amount), 0) AS total
@@ -1140,63 +1211,16 @@ propertiesRouter.get('/:id/financial-summary', async (req: Request, res: Respons
   } catch (e) { next(e); }
 });
 
-// ── PATCH /properties/:propertyId/leases/:leaseId/refund-deposit ─────────────
-
-const RefundDepositSchema = z.object({
-  refunded_amount:  z.number().min(0),
-  deductions:       z.number().min(0).default(0),
-  refund_date:      z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  notes:            z.string().max(2000).optional(),
-  idempotency_key:  z.string().uuid(),
-}).strict();
-
-propertiesRouter.patch('/:propertyId/leases/:leaseId/refund-deposit', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const paramParsed = z.object({ propertyId: z.string().uuid(), leaseId: z.string().uuid() }).safeParse(req.params);
-    if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
-
-    const bodyParsed = RefundDepositSchema.safeParse(req.body);
-    if (!bodyParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
-
-    const { propertyId, leaseId } = paramParsed.data;
-    const b = bodyParsed.data;
-    const { userId: ownerId } = req.rlsCtx;
-
-    const client = await propertiesPool.connect();
-    try {
-      const lease = await withOwnerRLS(client, req.rlsCtx, async (c) => {
-        const existing = await c.query(
-          `SELECT id, security_deposit FROM prop_lease_agreements WHERE id = $1 AND property_id = $2`,
-          [leaseId, propertyId],
-        );
-        if (existing.rows.length === 0) throw Object.assign(new Error('Lease not found.'), { status: 404, code: 'LEASE_NOT_FOUND' });
-
-        const deposit = Number(existing.rows[0].security_deposit ?? 0);
-        const depositStatus = b.refunded_amount >= deposit - b.deductions
-          ? 'FULLY_REFUNDED'
-          : 'PARTIALLY_REFUNDED';
-
-        const result = await c.query(
-          `UPDATE prop_lease_agreements
-           SET  deposit_refunded_amount = $1,
-                deposit_deductions      = $2,
-                deposit_refund_date     = $3,
-                deposit_refund_notes    = $4,
-                deposit_status          = $5,
-                last_modified_at        = now(),
-                last_modified_by        = $6
-           WHERE id = $7
-           RETURNING *`,
-          [b.refunded_amount, b.deductions, b.refund_date, b.notes ?? null, depositStatus, ownerId, leaseId],
-        );
-        return result.rows[0];
-      });
-
-      logger.info({ entity: 'PROPERTIES', action: 'DEPOSIT_REFUNDED', user_id: ownerId, record_id: leaseId });
-      await auditLog(ownerId, 'Lease', 'DEPOSIT_REFUND', leaseId, b);
-      ok(res, lease);
-    } finally { client.release(); }
-  } catch (e) { next(e); }
+// ── PATCH /properties/:propertyId/leases/:leaseId/refund-deposit — RETIRED ───
+// The older of the two deposit systems (the prop_lease_agreements.deposit_*
+// columns, migration 006). It set last_modified_by, a column the lease table
+// does not have, so it failed on every call and never recorded a refund.
+// Deposits and their return live in prop_deposits (Money → Deposits →
+// Reconcile); answering 410 instead of fixing the column keeps ONE deposit
+// record rather than two that can disagree. The deposit_* columns stay until
+// the STD-13 contract step (docs/leasing-audit-2026-11.md §4.4).
+propertiesRouter.patch('/:propertyId/leases/:leaseId/refund-deposit', (_req: Request, res: Response): void => {
+  err(res, 410, 'GONE', 'Deposit refunds are recorded in Money → Deposits (Reconcile).');
 });
 
 // ── DELETE /properties/:id ────────────────────────────────────────────────────
@@ -1224,7 +1248,7 @@ propertiesRouter.delete('/:id', async (req: Request, res: Response, next: NextFu
 
         const deps = await c.query<{
           leases: string; rent_payments: string; mortgages: string;
-          maintenance: string; vendor_invoices: string; insurance: string;
+          maintenance: string; vendor_invoices: string;
           tax_records: string; inspections: string;
         }>(
           `SELECT
@@ -1233,9 +1257,13 @@ propertiesRouter.delete('/:id', async (req: Request, res: Response, next: NextFu
               JOIN   prop_lease_agreements la ON la.id = rp.lease_id
               WHERE  la.property_id = $1)                                                     AS rent_payments,
              (SELECT count(*) FROM prop_mortgage_register    WHERE property_id = $1)          AS mortgages,
-             (SELECT count(*) FROM prop_maintenance_requests WHERE property_id = $1)          AS maintenance,
+             -- prop_maintenance_requests (dropped, migration 036) and
+             -- prop_insurance (dropped, 034) made this query fail every time.
+             -- Insurance now lives in Finance (fin_insurance_policies), another DB.
+             (SELECT count(*) FROM prop_maintenance_tickets t
+              LEFT JOIN prop_units u ON u.id = t.unit_id
+              WHERE  COALESCE(t.property_id, u.property_id) = $1)                             AS maintenance,
              (SELECT count(*) FROM prop_vendor_invoices      WHERE property_id = $1)          AS vendor_invoices,
-             (SELECT count(*) FROM prop_insurance            WHERE property_id = $1)          AS insurance,
              (SELECT count(*) FROM prop_property_tax         WHERE property_id = $1)          AS tax_records,
              (SELECT count(*) FROM prop_inspections          WHERE property_id = $1)          AS inspections`,
           [id],

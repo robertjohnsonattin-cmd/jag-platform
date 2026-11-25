@@ -11,6 +11,8 @@ import { useAuth } from '../../auth/AuthProvider'
 import { fmtTTD, fmtDate } from '../../lib/entities'
 import FileUpload from '../ui/FileUpload'
 import ConfirmDeleteModal from '../ui/ConfirmDeleteModal'
+import { EditLeaseModal, EndLeaseModal } from './LeaseEditModals'
+import { useNavigate } from 'react-router-dom'
 import type { InsurancePolicy } from '../../types/finance'
 import type { Expense } from '../../types/expenses'
 import type {
@@ -1974,73 +1976,6 @@ function ChargeLateFeeModal({ propertyId, payment, lease, onClose, onCharged }: 
   )
 }
 
-// ─── Refund Deposit Modal ─────────────────────────────────────────────────────
-function RefundDepositModal({ propertyId, lease, onClose, onSaved }: { propertyId: string; lease: Lease; onClose: () => void; onSaved: () => void }) {
-  const { t } = useTranslation()
-  const depositAmount = Number(lease.security_deposit ?? 0)
-  const [form, setForm] = useState({
-    refunded_amount: String(depositAmount),
-    deductions: '0',
-    refund_date: new Date().toISOString().slice(0, 10),
-    notes: '',
-  })
-  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-    setForm(f => ({ ...f, [k]: e.target.value }))
-
-  const { mutate, isPending, error } = useMutation({
-    mutationFn: () => propertiesApi.refundDeposit(propertyId, lease.id, {
-      refunded_amount: Number(form.refunded_amount),
-      deductions: Number(form.deductions),
-      refund_date: form.refund_date,
-      notes: form.notes || undefined,
-      idempotency_key: crypto.randomUUID(),
-    }),
-    onSuccess: () => { onSaved(); onClose() },
-  })
-
-  return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
-      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-md p-5 shadow-2xl">
-        <h2 className="text-sm font-semibold text-slate-100 mb-4">{t('propertiesPanel.refundSecurityDeposit')}</h2>
-        <p className="text-xs text-slate-400 mb-4">
-          {t('propertiesPanel.depositHeld')} <span className="text-slate-200 font-mono">{fmtTTD(String(depositAmount))}</span>
-          {' · '}
-          {lease.is_company ? lease.company_name : `${lease.first_name} ${lease.last_name ?? ''}`}
-        </p>
-        <div className="space-y-3">
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">{t('propertiesPanel.amountRefunded')}</label>
-            <input type="number" step="0.01" min="0" value={form.refunded_amount} onChange={set('refunded_amount')} className={cls} />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">{t('propertiesPanel.deductions')}</label>
-            <input type="number" step="0.01" min="0" value={form.deductions} onChange={set('deductions')} className={cls} />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">{t('propertiesPanel.refundDate')}</label>
-            <input type="date" value={form.refund_date} onChange={set('refund_date')} className={cls} />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">{t('common.notes')}</label>
-            <textarea value={form.notes} onChange={set('notes')} rows={2} className={cls} placeholder="Reason for deductions, etc." />
-          </div>
-        </div>
-        {error && <p className="mt-2 text-xs text-red-400">{(error as Error).message}</p>}
-        <div className="flex gap-2 mt-4">
-          <button onClick={onClose} className="flex-1 py-1.5 text-xs rounded bg-slate-700 hover:bg-slate-600 text-slate-300">{t('common.cancel')}</button>
-          <button
-            onClick={() => mutate()}
-            disabled={isPending || !form.refund_date}
-            className="flex-1 py-1.5 text-xs rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white"
-          >
-            {isPending ? t('common.saving') : t('propertiesPanel.recordRefund')}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 // ─── Add Document Modal ───────────────────────────────────────────────────────
 function AddDocumentModal({ propertyId, leases, onClose, onCreated }: { propertyId: string; leases: Lease[]; onClose: () => void; onCreated: () => void }) {
   const { t } = useTranslation()
@@ -2335,7 +2270,9 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
   const [showAddTax, setShowAddTax] = useState(false)
   const [payingTax, setPayingTax] = useState<PropertyTaxRecord | null>(null)
   const [showAddInspection, setShowAddInspection] = useState(false)
-  const [refundingDeposit, setRefundingDeposit] = useState<Lease | null>(null)
+  const [editingLease, setEditingLease] = useState<Lease | null>(null)
+  const [endingLease, setEndingLease] = useState<Lease | null>(null)
+  const navigate = useNavigate()
   const [showAddDocument, setShowAddDocument] = useState(false)
   const [showAddUnit, setShowAddUnit] = useState(false)
   const [editingUnit, setEditingUnit] = useState<Unit | null>(null)
@@ -2669,9 +2606,21 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                             className="text-xs px-2 py-0.5 bg-green-800 hover:bg-green-700 text-green-200 rounded border border-green-700 transition-colors"
                             title="Download the signed copy on file">✅ {t('propertiesPanel.signedCopy', 'Signed copy')}</button>
                         )}
+                        <button onClick={() => setEditingLease(l)}
+                          className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors"
+                          title={t('leaseEdit.hint', 'Correct this lease (an unsigned lease: any term; a signed one: notes)')}>
+                          ✏️ {t('leaseEdit.button', 'Edit')}
+                        </button>
+                        {(l.status === 'ACTIVE' || l.status === 'PENDING') && (
+                          <button onClick={() => setEndingLease(l)}
+                            className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-orange-800 text-orange-300 rounded border border-orange-800 transition-colors"
+                            title={t('leaseEnd.hint', 'The tenant has moved out — end the lease and keep its history')}>
+                            🚪 {t('leaseEnd.button', 'End lease')}
+                          </button>
+                        )}
                         <button onClick={() => setDeletingLease(l)}
                           className="text-slate-600 hover:text-red-400 transition-colors text-sm leading-none"
-                          title="Delete lease">&#x1F5D1;</button>
+                          title={t('leaseEdit.deleteHint', 'Delete a lease created by mistake (not possible once it has payments or a signed agreement)')}>&#x1F5D1;</button>
                       </div>
                     </div>
                     <div className="grid grid-cols-3 gap-2 text-xs text-slate-400">
@@ -2685,9 +2634,13 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                     {l.security_deposit && Number(l.security_deposit) > 0 && (
                       <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-700">
                         <p className="text-xs text-slate-400">{t('propertiesPanel.depositLbl')} <span className="font-mono text-slate-200">{fmtTTD(l.security_deposit)}</span></p>
-                        <button onClick={() => setRefundingDeposit(l)}
+                        {/* Deposits and their return live in Money → Deposits
+                            (prop_deposits). The refund form that used to open
+                            here wrote to a second, older deposit record and
+                            never worked (it set a column the table doesn't have). */}
+                        <button onClick={() => navigate('/properties?tab=deposits')}
                           className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors">
-                          {t('propertiesPanel.refundDeposit')}
+                          {t('propertiesPanel.depositsInMoney', 'Deposit & refund → Money')}
                         </button>
                       </div>
                     )}
@@ -3282,6 +3235,7 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
       {deletingLease && (
         <ConfirmDeleteModal
           label={`${deletingLease.is_company ? (deletingLease.company_name ?? 'Lease') : `${deletingLease.first_name} ${deletingLease.last_name ?? ''}`} lease`}
+          blockingHint={t('leaseEdit.deleteBlocked', "These are records of things that happened, so this lease can't be deleted. If the tenant has moved out, use End lease — it keeps the history. To correct an unsigned lease, use Edit.")}
           onConfirm={() => propertiesApi.deleteLease(property.id, deletingLease.id).then(() => {
             void qc.invalidateQueries({ queryKey: ['properties', property.id, 'leases'] })
             void qc.invalidateQueries({ queryKey: ['properties'] })
@@ -3321,8 +3275,21 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
         onUpdated={() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'tax'] })} />}
       {showAddInspection && <AddInspectionModal propertyId={property.id} onClose={() => setShowAddInspection(false)}
         onCreated={() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'inspections'] })} />}
-      {refundingDeposit && <RefundDepositModal propertyId={property.id} lease={refundingDeposit} onClose={() => setRefundingDeposit(null)}
-        onSaved={() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'leases'] })} />}
+      {editingLease && <EditLeaseModal propertyId={property.id} lease={editingLease} onClose={() => setEditingLease(null)}
+        onSaved={() => {
+          void qc.invalidateQueries({ queryKey: ['properties', property.id, 'leases'] })
+          void qc.invalidateQueries({ queryKey: ['properties', property.id, 'lease-schedule-counts'] })
+          void qc.invalidateQueries({ queryKey: ['rent-schedule'] })
+          void qc.invalidateQueries({ queryKey: ['tenant-rent-schedule'] })
+        }} />}
+      {endingLease && <EndLeaseModal propertyId={property.id} lease={endingLease} onClose={() => setEndingLease(null)}
+        onEnded={() => {
+          // Occupancy flags change on the unit and the property, and later
+          // rent periods become WAIVED — refresh everything that shows them.
+          void qc.invalidateQueries({ queryKey: ['properties'] })
+          void qc.invalidateQueries({ queryKey: ['rent-schedule'] })
+          void qc.invalidateQueries({ queryKey: ['tenant-rent-schedule'] })
+        }} />}
       {showAddDocument  && <AddDocumentModal propertyId={property.id} leases={leases} onClose={() => setShowAddDocument(false)}
         onCreated={() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'documents'] })} />}
       {managingListingUnit && (

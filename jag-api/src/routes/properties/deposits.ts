@@ -11,6 +11,9 @@ import { propertiesPool } from '../../db/index';
 import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
 import { sendTemplate } from '../../lib/whatsapp';
+import { nextDocNumber } from '../../lib/doc-numbers';
+import { depositRecipient } from '../../lib/tenant-lookup';
+import { escapeHtml, isoDate } from '../../lib/html';
 
 export const depositsRouter = Router();
 
@@ -41,8 +44,6 @@ const ReconcileSchema = z.object({
   status:           z.enum(['PARTIALLY_RETURNED','RETURNED','FORFEITED']),
   tenant_signed_off: z.boolean().optional(),
 }).strict();
-
-function padSeq(n: number) { return String(n).padStart(6, '0'); }
 
 depositsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -79,10 +80,16 @@ depositsRouter.post('/', async (req: Request, res: Response, next: NextFunction)
     const body = CreateDepositSchema.parse(req.body);
 
     const inserted = await withOwnerRLS(propertiesPool, ownerId, async client => {
-      const { rows: [cnt] } = await client.query(
-        `SELECT COUNT(*) FROM prop_deposits WHERE owner_id = $1`, [ownerId],
+      // STD-11: a repeat of a request that already succeeded (same idempotency
+      // key — a retry after a timeout or an error shown for a save that worked)
+      // returns the deposit already on file. No second row, no second receipt.
+      const { rows: [already] } = await client.query(
+        `SELECT * FROM prop_deposits WHERE idempotency_key = $1`, [body.idempotency_key],
       );
-      const receiptNumber = `DEP-${new Date().getFullYear()}-${padSeq(parseInt(cnt.count) + 1)}`;
+      if (already) return { row: already, unitNumber: undefined, replay: true };
+
+      // Same transaction as the INSERT below — the number's lock lasts until COMMIT.
+      const receiptNumber = await nextDocNumber(client, 'DEPOSIT_RECEIPT');
 
       // A deposit is often taken right after an application is APPROVED, before
       // any lease exists -- and just as often for a tenant who never went through
@@ -116,43 +123,40 @@ depositsRouter.post('/', async (req: Request, res: Response, next: NextFunction)
          body.reference_bank ?? null, body.reference_number ?? null, body.held_in_account ?? null,
          receiptNumber, body.idempotency_key],
       );
-      return { row: rows[0], unitNumber: unitRows[0]?.unit_number as string | undefined };
+      return { row: rows[0], unitNumber: unitRows[0]?.unit_number as string | undefined, replay: false };
     });
     const row = inserted.row;
+    if (inserted.replay) {
+      logger.info({ entity: 'PROPERTIES', action: 'DEPOSIT_REPLAYED', record_id: row.id, user_id: ownerId });
+      return void res.status(200).json(ok(row));
+    }
     logger.info({ entity: 'PROPERTIES', action: 'DEPOSIT_RECORDED', record_id: row.id, user_id: ownerId });
 
-    // JAG_ONB_001 — deposit receipt to tenant. Try the application first (name/phone
-    // are on file the moment it's APPROVED — no lease required), then fall back to
-    // an active lease on the unit for deposits recorded the older way.
+    // JAG_ONB_001 — deposit receipt to tenant (tenant → application → unit's lease;
+    // see depositRecipient()). The deposit row is already committed at this point,
+    // so nothing below may turn this into an error response: the old lookup read
+    // tenant_phone/tenant_name off prop_lease_agreements (no such columns), threw
+    // on every call, and the client's retry recorded a second deposit.
     if (body.payment_method) {
-      const recipient = await withOwnerRLS(propertiesPool, ownerId, async client => {
-        if (body.application_id) {
-          const { rows: [app] } = await client.query(
-            `SELECT phone AS tenant_phone, full_name AS tenant_name FROM prop_applications WHERE id = $1`,
-            [body.application_id],
-          );
-          if (app?.tenant_phone) return app;
+      try {
+        const recipient = await withOwnerRLS(propertiesPool, ownerId, client =>
+          depositRecipient(client, { tenant_id: row.tenant_id, application_id: body.application_id, unit_id: body.unit_id }));
+        if (recipient?.tenant_phone) {
+          sendTemplate({
+            to: recipient.tenant_phone,
+            templateName: 'jag_onb_deposit_receipt_v2',
+            components: [{ type: 'body', parameters: [
+              { type: 'text', text: recipient.tenant_name ?? body.tenant_name },
+              { type: 'text', text: `TTD $${body.amount_ttd.toFixed(2)}` },
+              { type: 'text', text: body.received_date },
+              { type: 'text', text: body.payment_method ?? 'BANK_TRANSFER' },
+              { type: 'text', text: inserted.unitNumber ?? body.unit_id.slice(0, 8) },
+              { type: 'text', text: row.receipt_number },
+            ]}],
+          }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECEIPT_FAILED', error_message: (e as Error).message }));
         }
-        const { rows: [la] } = await client.query(
-          `SELECT tenant_phone, tenant_name FROM prop_lease_agreements
-           WHERE unit_id = $1 AND status = 'ACTIVE' LIMIT 1`,
-          [body.unit_id],
-        );
-        return la ?? null;
-      });
-      if (recipient?.tenant_phone) {
-        sendTemplate({
-          to: recipient.tenant_phone,
-          templateName: 'jag_onb_deposit_receipt_v2',
-          components: [{ type: 'body', parameters: [
-            { type: 'text', text: recipient.tenant_name ?? body.tenant_name },
-            { type: 'text', text: `TTD $${body.amount_ttd.toFixed(2)}` },
-            { type: 'text', text: body.received_date },
-            { type: 'text', text: body.payment_method ?? 'BANK_TRANSFER' },
-            { type: 'text', text: inserted.unitNumber ?? body.unit_id.slice(0, 8) },
-            { type: 'text', text: row.receipt_number },
-          ]}],
-        }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECEIPT_FAILED', error_message: (e as Error).message }));
+      } catch (e) {
+        logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECEIPT_LOOKUP_FAILED', record_id: row.id, error_message: (e as Error).message });
       }
     }
 
@@ -208,41 +212,47 @@ depositsRouter.patch('/:id/reconcile', async (req: Request, res: Response, next:
     });
     if (!row) return void res.status(404).json(err('Deposit not found or not in HELD status', 'NOT_FOUND'));
 
-    // JAG_REN_002 — queue deposit recon for owner approval before sending to tenant
-    const phone = await withOwnerRLS(propertiesPool, ownerId, async client => {
-      const { rows: [la] } = await client.query(
-        `SELECT la.tenant_phone, la.tenant_name, u.unit_number
-         FROM prop_lease_agreements la
-         JOIN prop_units u ON u.id = la.unit_id
-         WHERE la.unit_id = $1 ORDER BY la.created_at DESC LIMIT 1`,
-        [row.unit_id],
-      );
-      return la ?? null;
-    });
-    if (phone?.tenant_phone) {
-      const deductions = parseFloat(String(body.deductions_ttd));
-      const deposit    = parseFloat(String(row.amount_ttd));
-      const refund     = parseFloat(String(body.refund_amount_ttd));
-      const label = `Deposit reconciliation — ${phone.unit_number ?? ''} — ${phone.tenant_name ?? ''} — refund TTD $${refund.toFixed(2)}`;
-      withOwnerRLS(propertiesPool, ownerId, async client => {
-        await client.query(
-          `INSERT INTO prop_wa_pending_approvals
-             (owner_id, approval_type, template_name, to_phone, components, context_label, related_id)
-           VALUES ($1,'DEPOSIT_RECON','jag_ren_deposit_recon',$2,$3,$4,$5)`,
-          [ownerId, phone.tenant_phone,
-           JSON.stringify([{ type: 'body', parameters: [
-             { type: 'text', text: phone.tenant_name ?? '' },
-             { type: 'text', text: phone.unit_number ?? '' },
-             { type: 'text', text: `TTD $${deposit.toFixed(2)}` },
-             { type: 'text', text: `TTD $${deductions.toFixed(2)}` },
-             { type: 'text', text: body.deduction_notes ?? 'N/A' },
-             { type: 'text', text: `TTD $${refund.toFixed(2)}` },
-             { type: 'text', text: body.refund_date ?? 'within 14 days' },
-             { type: 'text', text: process.env.JAG_MANAGER_PHONE ?? '' },
-           ]}]),
-           label, row.id],
-        );
-      }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECON_QUEUE_FAILED', error_message: (e as Error).message }));
+    // JAG_REN_002 — queue deposit recon for owner approval before sending to tenant.
+    // The reconciliation is already committed; a failed lookup/queue is logged,
+    // never returned as an error (the old lookup read nonexistent lease columns,
+    // failed every time, and a retry then 404'd because the deposit was no
+    // longer HELD).
+    try {
+      const { contact, unitNumber } = await withOwnerRLS(propertiesPool, ownerId, async client => {
+        const c = await depositRecipient(client, { tenant_id: row.tenant_id, application_id: row.application_id, unit_id: row.unit_id });
+        const { rows: [u] } = await client.query(`SELECT unit_number FROM prop_units WHERE id = $1`, [row.unit_id]);
+        return { contact: c, unitNumber: (u?.unit_number as string | undefined) ?? '' };
+      });
+      if (contact?.tenant_phone) {
+        const deductions = parseFloat(String(body.deductions_ttd));
+        const deposit    = parseFloat(String(row.amount_ttd));
+        const refund     = parseFloat(String(body.refund_amount_ttd));
+        const label = `Deposit reconciliation — ${unitNumber} — ${contact.tenant_name ?? ''} — refund TTD $${refund.toFixed(2)}`;
+        await withOwnerRLS(propertiesPool, ownerId, async client => {
+          await client.query(
+            `INSERT INTO prop_wa_pending_approvals
+               (owner_id, approval_type, template_name, to_phone, components, context_label, related_id)
+             VALUES ($1,'DEPOSIT_RECON','jag_ren_deposit_recon',$2,$3,$4,$5)`,
+            [ownerId, contact.tenant_phone,
+             JSON.stringify([{ type: 'body', parameters: [
+               { type: 'text', text: contact.tenant_name ?? '' },
+               { type: 'text', text: unitNumber },
+               { type: 'text', text: `TTD $${deposit.toFixed(2)}` },
+               { type: 'text', text: `TTD $${deductions.toFixed(2)}` },
+               { type: 'text', text: body.deduction_notes ?? 'N/A' },
+               { type: 'text', text: `TTD $${refund.toFixed(2)}` },
+               // The lease (lib/lease-pdf.ts, SECURITY DEPOSIT) and the deposit
+               // receipt both promise the refund within 30 days — this default
+               // said 14.
+               { type: 'text', text: body.refund_date ?? 'within 30 days' },
+               { type: 'text', text: process.env.JAG_MANAGER_PHONE ?? '' },
+             ]}]),
+             label, row.id],
+          );
+        });
+      }
+    } catch (e) {
+      logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECON_QUEUE_FAILED', record_id: row.id, error_message: (e as Error).message });
     }
 
     res.json(ok(row));
@@ -274,9 +284,12 @@ depositsRouter.get('/:id/receipt', async (req: Request, res: Response, next: Nex
   } catch (e) { next(e); }
 });
 
-function generateDepositReceiptHtml(d: Record<string, unknown>): string {
+// Every stored value is escaped: the receipt opens in a tab the app opened,
+// and a tenant name can come from the public application form (lib/html.ts).
+export function generateDepositReceiptHtml(d: Record<string, unknown>): string {
+  const e = escapeHtml;
   return `<!DOCTYPE html><html><head><meta charset="utf-8">
-<title>Security Deposit Receipt ${d['receipt_number']}</title>
+<title>Security Deposit Receipt ${e(d['receipt_number'])}</title>
 <style>body{font-family:Arial,sans-serif;max-width:700px;margin:40px auto;color:#222}
 .brand{display:flex;align-items:center;gap:12px;margin-bottom:16px}
 .brand img{width:48px;height:48px;border-radius:6px}
@@ -289,15 +302,15 @@ td{padding:8px 12px;border-bottom:1px solid #eee}td:first-child{font-weight:bold
 <p style="color:#555;margin-top:-6px">Managed on behalf of the Landlord, <strong>Robert Johnson-Attin</strong> · Trinidad &amp; Tobago</p>
 <table>
 <tr><td>Landlord</td><td>Robert Johnson-Attin</td></tr>
-<tr><td>Receipt No.</td><td>${d['receipt_number']}</td></tr>
-<tr><td>Date</td><td>${d['received_date']}</td></tr>
-<tr><td>Tenant</td><td>${d['tenant_name']}</td></tr>
-<tr><td>Property</td><td>${d['property_name'] ?? '—'} — Unit ${d['unit_number'] ?? '—'}</td></tr>
+<tr><td>Receipt No.</td><td>${e(d['receipt_number'])}</td></tr>
+<tr><td>Date</td><td>${e(isoDate(d['received_date']))}</td></tr>
+<tr><td>Tenant</td><td>${e(d['tenant_name'])}</td></tr>
+<tr><td>Property</td><td>${e(d['property_name'] ?? '—')} — Unit ${e(d['unit_number'] ?? '—')}</td></tr>
 <tr><td>Amount</td><td>TTD $${parseFloat(String(d['amount_ttd'] ?? 0)).toLocaleString('en-TT', { minimumFractionDigits: 2 })}</td></tr>
-<tr><td>Months Equivalent</td><td>${d['months_equivalent'] ?? '—'}</td></tr>
-<tr><td>Payment Method</td><td>${d['payment_method'] ?? '—'}</td></tr>
-<tr><td>Bank Reference</td><td>${d['reference_number'] ?? '—'}</td></tr>
-<tr><td>Held In Account</td><td>${d['held_in_account'] ?? '—'}</td></tr>
+<tr><td>Months Equivalent</td><td>${e(d['months_equivalent'] ?? '—')}</td></tr>
+<tr><td>Payment Method</td><td>${e(d['payment_method'] ?? '—')}</td></tr>
+<tr><td>Bank Reference</td><td>${e(d['reference_number'] || '—')}</td></tr>
+<tr><td>Held In Account</td><td>${e(d['held_in_account'] || '—')}</td></tr>
 </table>
 <div class="notice">This deposit is held as security and will be returned within 30 days of tenancy end, less any deductions for damage or outstanding rent.</div>
 <p style="margin-top:16px;font-size:13px;color:#555">Received with thanks by <strong>Robert Johnson-Attin</strong>, Landlord.</p>

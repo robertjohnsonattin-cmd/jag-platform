@@ -5,9 +5,12 @@ interface Props {
   label: string
   onConfirm: () => Promise<unknown>
   onClose: () => void
+  /** Shown under the blocking list instead of "Remove these records first" — for
+   *  records that must never be removed (e.g. a lease's payment history). */
+  blockingHint?: string
 }
 
-export default function ConfirmDeleteModal({ label, onConfirm, onClose }: Props) {
+export default function ConfirmDeleteModal({ label, onConfirm, onClose, blockingHint }: Props) {
   const { t } = useTranslation()
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -37,7 +40,8 @@ export default function ConfirmDeleteModal({ label, onConfirm, onClose }: Props)
       <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-md p-6 shadow-2xl">
         <h2 className="text-base font-semibold mb-2 text-white">{t('deleteModal.title')}</h2>
         <p className="text-sm text-slate-300 mb-4">
-          {t('deleteModal.confirm', { label: <span className="font-medium text-white">{label}</span> as unknown as string })}
+          {/* Plain string: t() can't interpolate a React element — passing a <span> printed "[object Object]". */}
+          {t('deleteModal.confirm', { label })}
         </p>
 
         {blocking && (
@@ -52,7 +56,7 @@ export default function ConfirmDeleteModal({ label, onConfirm, onClose }: Props)
                 </li>
               ))}
             </ul>
-            <p className="text-xs text-amber-400 mt-2">Remove these records first, then try again.</p>
+            <p className="text-xs text-amber-400 mt-2">{blockingHint ?? 'Remove these records first, then try again.'}</p>
           </div>
         )}
 

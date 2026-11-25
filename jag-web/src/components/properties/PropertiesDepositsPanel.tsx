@@ -18,6 +18,11 @@ export default function PropertiesDepositsPanel() {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [showAdd, setShowAdd] = useState(false)
+  // One key per opened form, not per click: pressing Save again after an error
+  // (or a timeout) must replay the same request, which the API answers with the
+  // deposit already on file instead of recording a second one.
+  const [depositKey, setDepositKey] = useState(() => crypto.randomUUID())
+  const openAdd = () => { setDepositKey(crypto.randomUUID()); createMut.reset(); setShowAdd(true) }
   const [reconcileId, setReconcileId] = useState<string | null>(null)
   const [form, setForm] = useState({ application_id: '', property_id: '', unit_id: '', tenant_id: '', tenant_name: '', amount_ttd: '', months_equivalent: '', payment_method: 'BANK_TRANSFER', received_date: new Date().toISOString().slice(0,10), reference_bank: '', reference_number: '', held_in_account: '' })
   const [recForm, setRecForm] = useState({ deductions_ttd: '0', deduction_notes: '', refund_amount_ttd: '', refund_date: '', status: 'RETURNED', tenant_signed_off: false })
@@ -86,9 +91,11 @@ export default function PropertiesDepositsPanel() {
       tenant_id: form.tenant_id || undefined,
       amount_ttd: parseFloat(form.amount_ttd),
       months_equivalent: parseFloat(form.months_equivalent) || undefined,
-      idempotency_key: crypto.randomUUID(),
+      idempotency_key: depositKey,
     }),
     onSuccess: () => { setShowAdd(false); qc.invalidateQueries({ queryKey: ['deposits'] }) },
+    // The save may have gone through before the connection dropped; refresh.
+    onError: () => { qc.invalidateQueries({ queryKey: ['deposits'] }) },
   })
 
   const reconcileMut = useMutation({
@@ -102,7 +109,7 @@ export default function PropertiesDepositsPanel() {
   return (
     <div>
       <div className="flex justify-end mb-4">
-        <button onClick={() => setShowAdd(true)} className="px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-500 text-white rounded">
+        <button onClick={openAdd} className="px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-500 text-white rounded">
           + {t('tenancy.recordDeposit', 'Record Deposit')}
         </button>
       </div>
@@ -128,7 +135,7 @@ export default function PropertiesDepositsPanel() {
               <span className={`text-xs px-2 py-0.5 rounded border ${STATUS_COLORS[String(d['status'])] ?? ''}`}>{String(d['status'])}</span>
             </div>
             {String(d['status']) === 'HELD' && (
-              <button onClick={() => { setReconcileId(String(d['id'])); setRecForm(f => ({ ...f, refund_amount_ttd: String(d['amount_ttd']) })) }}
+              <button onClick={() => { reconcileMut.reset(); setReconcileId(String(d['id'])); setRecForm(f => ({ ...f, refund_amount_ttd: String(d['amount_ttd']) })) }}
                 className="mt-3 px-3 py-1 text-xs bg-orange-700 hover:bg-orange-600 text-white rounded">
                 {t('tenancy.reconcile', 'Exit Reconciliation')}
               </button>
@@ -209,6 +216,13 @@ export default function PropertiesDepositsPanel() {
                 </select>
               </div>
             </div>
+            {createMut.isError && (
+              <p className="text-red-400 text-xs mt-3">
+                {createMut.error instanceof TypeError   // fetch's "Failed to fetch": no answer from the server
+                  ? t('tenancy.depositNetworkError', "Couldn't reach the server. Try again: a deposit that already went through won't be recorded twice.")
+                  : (createMut.error as Error)?.message ?? t('tenancy.depositSaveFailed', 'Could not record the deposit.')}
+              </p>
+            )}
             <div className="flex gap-2 justify-end mt-4">
               <button onClick={() => setShowAdd(false)} className="px-4 py-2 text-sm text-slate-400 hover:text-slate-200">{t('common.cancel','Cancel')}</button>
               <button
@@ -250,6 +264,11 @@ export default function PropertiesDepositsPanel() {
                 </select>
               </div>
             </div>
+            {reconcileMut.isError && (
+              <p className="text-red-400 text-xs mt-3">
+                {(reconcileMut.error as Error)?.message ?? t('tenancy.reconcileFailed', 'Could not save the reconciliation.')}
+              </p>
+            )}
             <div className="flex gap-2 justify-end mt-4">
               <button onClick={() => setReconcileId(null)} className="px-4 py-2 text-sm text-slate-400 hover:text-slate-200">{t('common.cancel','Cancel')}</button>
               <button onClick={() => reconcileMut.mutate(reconcileId)} disabled={reconcileMut.isPending}

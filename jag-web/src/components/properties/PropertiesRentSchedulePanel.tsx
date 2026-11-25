@@ -61,6 +61,11 @@ export default function PropertiesRentSchedulePanel({ focusId }: { focusId?: str
       qc.invalidateQueries({ queryKey: ['rent-schedule'] })
       qc.invalidateQueries({ queryKey: ['rent-schedule-ocr-count'] })
     },
+    // A failed save may still have gone through (connection dropped after the
+    // server saved it) or been refused because the month is already paid, so
+    // refresh the list either way. A retry is safe: the server treats the
+    // same payment sent again as one payment.
+    onError: () => { qc.invalidateQueries({ queryKey: ['rent-schedule'] }) },
   })
 
   const dismissOcrMut = useMutation({
@@ -78,8 +83,16 @@ export default function PropertiesRentSchedulePanel({ focusId }: { focusId?: str
   // Pre-fills the Record Payment modal from the WhatsApp OCR extract so
   // confirming is a review-and-click, not re-typing the whole form — Robert
   // still has to look at the slip photo and press Save before anything sends.
+  const payError = (payMut.error ?? dismissOcrMut.error) as Error | null
+  const payErrorText = payError instanceof TypeError    // fetch's "Failed to fetch": no answer from the server
+    ? t('tenancy.paymentNetworkError', "Couldn't reach the server. Try again: a payment that already went through won't be recorded twice.")
+    : payError?.message ?? t('tenancy.paymentSaveFailed', 'Could not save the payment.')
+
+  // Opening a month clears the last attempt's error, so it never shows on the next one.
+  const openPay = (rs: Record<string, unknown>) => { payMut.reset(); dismissOcrMut.reset(); setPayModal(rs) }
+
   const openReview = (rs: Record<string, unknown>) => {
-    setPayModal(rs)
+    openPay(rs)
     setPayForm({
       paid_amount_ttd: rs['ocr_extracted_amount_ttd'] != null ? String(rs['ocr_extracted_amount_ttd']) : String(rs['amount_due_ttd'] ?? ''),
       paid_date: rs['ocr_extracted_date'] ? String(rs['ocr_extracted_date']).slice(0, 10) : localISODate(),
@@ -99,7 +112,7 @@ export default function PropertiesRentSchedulePanel({ focusId }: { focusId?: str
     if (!row) return
     focusHandled.current = true
     if (row['ocr_review_needed']) openReview(row)
-    else { setPayModal(row); setPayForm(f => ({ ...f, paid_amount_ttd: String(row['amount_due_ttd'] ?? ''), idempotency_key: crypto.randomUUID() })) }
+    else { openPay(row); setPayForm(f => ({ ...f, paid_amount_ttd: String(row['amount_due_ttd'] ?? ''), idempotency_key: crypto.randomUUID() })) }
   }, [focusId, schedule])
 
   return (
@@ -184,7 +197,7 @@ export default function PropertiesRentSchedulePanel({ focusId }: { focusId?: str
                     {t('tenancy.reviewSlip', 'Review Slip')}
                   </button>
                 ) : ['UPCOMING','REMINDER_SENT','LATE'].includes(String(rs['status'])) && (
-                  <button onClick={() => { setPayModal(rs); setPayForm(f => ({ ...f, paid_amount_ttd: String(rs['amount_due_ttd']), idempotency_key: crypto.randomUUID() })) }}
+                  <button onClick={() => { openPay(rs); setPayForm(f => ({ ...f, paid_amount_ttd: String(rs['amount_due_ttd']), idempotency_key: crypto.randomUUID() })) }}
                     className="px-2 py-0.5 text-xs bg-blue-700 hover:bg-blue-600 text-white rounded">
                     {t('tenancy.recordPayment', 'Record Payment')}
                   </button>
@@ -261,6 +274,7 @@ export default function PropertiesRentSchedulePanel({ focusId }: { focusId?: str
                 <input className={cls} value={payForm.payment_reference} onChange={setP('payment_reference')} />
               </div>
             </div>
+            {payError && <p className="text-red-400 text-xs mt-3">{payErrorText}</p>}
             <div className="flex gap-2 justify-end mt-4">
               {Boolean(payModal['ocr_review_needed']) && (
                 <button onClick={() => dismissOcrMut.mutate(String(payModal['id']))} disabled={dismissOcrMut.isPending}
