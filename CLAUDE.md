@@ -274,8 +274,8 @@ so they must not depend on remembering to open a file. Full detail is one `Read`
 
 Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELOG.md`**.
 
-- **Leasing audit (2026-11-24): everything in its §2 (the 8 live bugs and the smaller items) is fixed in code (2026-11-25) and tested, but NOT deployed and NOT committed.** No migration is needed; it's an API + frontend deploy.
-  - **After deploying, Robert edits the VM crontab by hand** to move the tenant-facing crons to 08:00–09:00 TT (`docs/ops-scripts.md`), and checks that `rent-arrears-escalation.sh` is installed.
+- **Leasing audit (2026-11-24): everything in its §2 (the 8 live bugs and the smaller items) is fixed and DEPLOYED 2026-11-25** (commit `eed13c7`, pushed; API + frontend, no migration).
+  - Tenant-facing rent crons moved to 08:00–09:00 TT on the VM (2026-11-25; `docs/ops-scripts.md`). `rent-arrears-escalation.sh` is installed (`30 9 * * *`).
   - **Expect after deploy:** the morning brief's late count rises, because every unpaid month past due is now LATE. The first escalation run may also queue approvals for months 7–20 days overdue; review them before approving.
   - **Still open:** the structural gaps (no lease lifecycle, no rent ledger, renewals unreachable — §4 of the audit) and the rest of §3–§6.
   - **Landlord Business Surcharge Q4 is due 31 Dec 2026.**

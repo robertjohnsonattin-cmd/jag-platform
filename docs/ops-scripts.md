@@ -11,12 +11,12 @@
 | `backup-databases.sh` | 02:00 | 22:00 prev. day | pg_dump all 5 DBs |
 | `fx-rates-sync.sh` | 10:00 | 06:00 | Seed USD + CNY → TTD rates from open.er-api.com |
 | `cleanup-stale-statements.sh` | 07:00 | 03:00 | Delete PENDING bank statement jobs + MinIO objects older than 7 days |
-| `rent-reminders.sh` | 07:00 (→ **12:00** recommended) | 03:00 (→ **08:00**) | Two WhatsApp sends in one run: `jag_rent_reminder_d5` **once, exactly 5 days before due**, and `jag_rent_reminder_d1` once, the day before due. Until 2026-11-25 the D-5 message was re-sent daily until paid, late periods included; see below |
-| `rent-missed-d1.sh` | 09:00 (→ **13:00** recommended) | 05:00 (→ **09:00**) | `jag_rent_missed_d1` — periods whose due date was yesterday and still show no payment recorded; dedup via `missed_d1_sent_at`. **From 2026-11-25 (not deployed yet):** first marks every unpaid month past due LATE (`markLatePeriods`), whether or not a message went out. Skips months whose payment slip is waiting for review |
-| `rent-arrears-escalation.sh` | 09:30 (per its header) | 05:30 | **Added to this table 2026-11-25; check it is actually installed:** `crontab -l \| grep arrears`. `POST /rent-schedule/queue-arrears-escalation` queues the D+7 formal demand and D+14 legal notice into WA Approvals and never sends directly. It used to match the exact day only, so a missed run skipped that escalation. **From 2026-11-25 (not deployed yet):** it marks LATE first, catches up within 7 days, raises each escalation once per month (a dismissed one counts), and skips months whose payment slip is waiting for review. **The first run after deploy may queue demands for months 7–20 days overdue that the old code skipped. Check them in WA Approvals before approving** |
+| `rent-reminders.sh` | 12:00 (was 07:00 until 2026-11-25) | 08:00 | Two WhatsApp sends in one run: `jag_rent_reminder_d5` **once, exactly 5 days before due**, and `jag_rent_reminder_d1` once, the day before due. Until 2026-11-25 the D-5 message was re-sent daily until paid, late periods included; see below |
+| `rent-missed-d1.sh` | 13:00 (was 09:00 until 2026-11-25) | 09:00 | `jag_rent_missed_d1` — periods whose due date was yesterday and still show no payment recorded; dedup via `missed_d1_sent_at`. **From 2026-11-25 (deployed):** first marks every unpaid month past due LATE (`markLatePeriods`), whether or not a message went out. Skips months whose payment slip is waiting for review |
+| `rent-arrears-escalation.sh` | 09:30 (per its header) | 05:30 | **Installed** (checked 2026-11-25: `30 9 * * *`). It only queues approvals, so its hour doesn't matter to tenants, and its order relative to `rent-missed-d1` no longer matters because both mark LATE first. `POST /rent-schedule/queue-arrears-escalation` queues the D+7 formal demand and D+14 legal notice into WA Approvals and never sends directly. It used to match the exact day only, so a missed run skipped that escalation. **From 2026-11-25 (deployed):** it marks LATE first, catches up within 7 days, raises each escalation once per month (a dismissed one counts), and skips months whose payment slip is waiting for review. **The first run after deploy may queue demands for months 7–20 days overdue that the old code skipped. Check them in WA Approvals before approving** |
 | `viewing-reminders.sh` | 00:00 * | 20:00 * | Hourly — send WhatsApp viewing reminders for viewings in next 2h |
 | `post-viewing-app-link.sh` | 00:30 * | 20:30 * | Hourly (at :30) — send application link to COMPLETED viewings in last 24h |
-| `renewal-notices.sh` | 08:00 (→ **13:00** recommended) | 04:00 (→ **09:00**) | Send D-60/D-30/D-14 WhatsApp renewal notices for expiring leases. **Note:** this only processes existing `prop_renewal_notices` rows, and nothing creates them, so it currently sends nothing (`docs/leasing-audit-2026-11.md` §3.11) |
+| `renewal-notices.sh` | 13:00 (was 08:00 until 2026-11-25) | 09:00 | Send D-60/D-30/D-14 WhatsApp renewal notices for expiring leases. **Note:** this only processes existing `prop_renewal_notices` rows, and nothing creates them, so it currently sends nothing (`docs/leasing-audit-2026-11.md` §3.11) |
 | `sla-monitor.sh` | */30 * | every 30 min | Mark open maintenance tickets where SLA hours exceeded; creates BREACH update log |
 | `stale-listing-alert.sh` | 09:00 | 05:00 | WhatsApp alert to Robert for units LISTED >14 days without a booked viewing; deduped via `stale_alert_sent_at` on prop_units |
 | `gps-battery-monitor.sh` | 0 * * * * | every hour | Poll Traccar positions API for batteryLevel on all non-RETIRED trackers; insert into `gps_battery_log`; fire low-battery JAG notification (≤20%, deduped 8h) |
@@ -25,20 +25,22 @@
 | `setup-minio-policy.sh` | one-time | — | Create `jag-app-buckets` IAM policy + attach to jag_app user; re-run after MinIO data wipe |
 | `fdw-rotate-password.sh` | manual | — | Resync FDW USER MAPPING passwords after jag_app PG credential rotation |
 
-**Tenant-facing messages at 03:00–05:00 TT, and a daily "due in 5 days" (fixed in code 2026-11-25; crontab change pending).**
+**Tenant-facing messages at 03:00–05:00 TT, and a daily "due in 5 days" (both fixed 2026-11-25).**
 Two problems were found by the 2026-11-24 leasing audit.
 
 1. The D-5 query had no lower bound, included LATE periods and re-sent every 23 h. A tenant got "your rent is due in 5 days"
    every morning from D-5 until paid, including tenants already weeks late. The approved copy is fixed text. **Fixed in code**
    (`d5ReminderCandidates()`: exactly `CURRENT_DATE + 5`, `reminder_d5_sent_at IS NULL`, UPCOMING/REMINDER_SENT).
-2. The tenant crons run at 03:00, 04:00 and 05:00 TT. **Recommended:** move them to 08:00–09:00 TT. Claude can't reach the VM,
-   so Robert has to edit the crontab by hand: `crontab -e`, then change only the hour field on three lines.
+2. The tenant crons ran at 03:00, 04:00 and 05:00 TT. **Moved to 08:00–09:00 TT on 2026-11-25** (Robert approved), by
+   changing only the hour field on three lines of the VM crontab. The previous crontab is saved on the VM as
+   `~/crontab.backup.20261125-150558`.
    - `rent-reminders.sh`: `0 7` → `0 12`
    - `rent-missed-d1.sh`: `0 9` → `0 13`
    - `renewal-notices.sh`: `0 8` → `0 13`
 
-   The other scripts are unaffected. The table above shows both the current and the recommended times until that's done.
-   After the change, `rent-missed-d1` (D+1) still runs after `rent-reminders`, so their order is unchanged.
+   The other scripts are unaffected. `rent-missed-d1` (D+1) still runs after `rent-reminders`. `rent-arrears-escalation`
+   (05:30 TT) now runs before both, which is fine: every one of them marks months LATE first. It still runs before
+   the 07:00 TT morning brief, so the brief's late count and approvals are up to date.
 
 **"D-5" rent reminder was actually D-3 — fixed (found + fixed session 52, 2026-07-28).**
 `rent-reminders.sh`'s own header comment said `jag_rent_reminder_d5 — 5 days before due date`, the

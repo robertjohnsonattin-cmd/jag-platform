@@ -8,14 +8,13 @@
 > the TurboTenant, Buildium, RentRedi and DoorLoop feature pages; checked the T&T tax and legal
 > points the lease template itself relies on.
 >
-> **Not done:** no production queries (Claude can't reach the DB), nothing executed, no tests run.
+> **Not done:** no production queries, nothing executed, no tests run.
 > "Confirmed" means traced through code **and** schema. It does not mean observed in production.
 > §9 lists questions for the attorney. Nothing here is legal advice.
 >
-> **Status (2026-11-25):** everything in §2 is fixed in code and tested (`__tests__/leasing-fixes.test.ts` against all
-> 66 migrations): the eight bugs, four fixes of the same kind, and the smaller items. Only the check that
-> `rent-arrears-escalation.sh` is installed remains. The fixes are **not deployed and not committed**; see the "Fix
-> status" box in §2. §3–§9 are still open.
+> **Status (2026-11-25):** everything in §2 is fixed, tested (`__tests__/leasing-fixes.test.ts` against all 66
+> migrations) and **deployed 2026-11-25** (commit `eed13c7`): the eight bugs, four fixes of the same kind, and the
+> smaller items. The tenant crons now run at 08:00–09:00 TT. See the "Fix status" box in §2. §3–§9 are still open.
 
 ---
 
@@ -55,9 +54,9 @@ platform can't produce reliably today (§6.1).
 | 7 | **Tenants who are already late get "due in 5 days" every day, at 3 a.m.** The D-5 batch has no lower date bound, includes `LATE` periods and re-sends every 23 h. The approved copy says the rent "is due in 5 days", so a tenant 30 days late gets that message every morning. The tenant-facing crons run between 03:00 and 05:00 TT. | `rent-schedule.ts:329-334`; crontab 07:00/08:00/09:00 UTC (`docs/ops-scripts.md`) | Send D-5 once and let D-1, D+1 and escalation do their jobs. Move tenant-facing crons to 08:00–09:00 TT | S |
 | 8 | **Deleting a lease destroys its money history.** The 🗑 on each lease row has no guards. It deletes `prop_rent_payments`, and `ON DELETE CASCADE` takes every rent period (including paid periods, receipts and OCR slips), bank matches and renewal notices. There is no *Edit* lease, so deleting and recreating is the only way to fix a typo. | `properties.ts:918-965`; FKs in migrations `017`, `021`, `059`; button `PropertiesPanel.tsx:2672` | Block delete once any period is PAID or PARTIAL, or once the lease has been sent for signature. Add PATCH for unsigned leases and **Terminate** for signed ones | M |
 
-> **Fix status (2026-11-25, code + tests, not deployed).**
+> **Fix status (2026-11-25: code + tests, deployed the same day, commit `eed13c7`).**
 > - **Fixed:** all eight rows above. Each fix is described in `docs/CHANGELOG.md` under 2026-11-25.
->   - Bug #7's code change is done, but moving the tenant crons to 08:00–09:00 TT needs a hand edit of the VM crontab (`docs/ops-scripts.md`).
+>   - Bug #7: the code change is deployed, and the tenant crons were moved to 08:00–09:00 TT on the VM the same day (`docs/ops-scripts.md`).
 >   - Bug #8 also added **Edit lease** (unsigned leases) and **End lease** (a past move-out). Blocking delete would otherwise have left no way to correct a lease or to mark a unit vacant.
 > - **Fixed in the same pass:**
 >   - the financial summary (below);
@@ -71,7 +70,7 @@ platform can't produce reliably today (§6.1).
 >   - Record payment is idempotent: same payment = replay, nothing re-sent; PAID or WAIVED = 409.
 >   - The receipt date printed as a JS Date string, and the same thing affected four tenant WhatsApp texts. Both are fixed.
 >   - Two UI gaps: the Rent payment dialog showed no errors, and every delete dialog in the app read "[object Object]". Both are fixed.
-> - **Still open from this list:** confirming `rent-arrears-escalation.sh` is installed on the VM.
+> - **Still open from this list:** nothing. `rent-arrears-escalation.sh` is installed (`30 9 * * *`, checked 2026-11-25).
 > - **Found while fixing:**
 >   - A lease with no unit (a whole-property lease) can't get a rent schedule at all, because `prop_rent_schedule.unit_id` is `NOT NULL`. Added to §3.9.
 >   - A PARTIAL month past due stays PARTIAL, so it is never escalated. A tenant who pays part of the rent avoids the D+7/D+14 notices. This belongs to the ledger work (§4.2).
