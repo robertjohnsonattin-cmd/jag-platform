@@ -135,6 +135,8 @@ several units are listed, and button intents.
 - Maintenance tickets created from WhatsApp carry no `tenant_id`, `lease_id` or `property_id`
   (`whatsapp-webhook.ts:520`), so they don't appear on Tenant 360. This is the eighth instance of the
   soft-link pattern in `docs/rules/properties.md`.
+- *(Found 2026-11-26.)* The webhook checks the signature only when the `X-Hub-Signature-256` header is present
+  (`whatsapp-webhook.ts`), so an unsigned POST is processed as a real inbound message.
 
 **Do:** check "is this a tenant?" first, using last-7 matching across every tenant phone column and covering active *or*
 upcoming leases. Send tenants to a branch that never touches the enquiry table.
@@ -251,6 +253,8 @@ plus the wet-sign path, the signed-copy link, and a proration helper shared with
   after creation because they're missing from `PatchHandoverSchema` (`handover.ts:67`). Apt C1's crossed meter fields can't be fixed in the UI.
 - The signable report dates the inspection with the row's `created_at`, which is the day it was drafted
   (`handover.ts:297`). The rules file already warns about exactly this defect.
+- *(Found 2026-11-26.)* Nothing ever sets `completed_at`: no screen sends it, and the Documenso completion doesn't set
+  it. So the ENTRY welcome pack has never gone out, and Tenant 360 never shows a handover as done.
 
 **Do:** add camera upload per item, reusing `lib/imageCompress.ts` and the listing photo pipeline. Make all fields
 patchable. Date the report with `completed_at` or an explicit inspection date. Add a **Move-in day** screen
@@ -342,6 +346,14 @@ itemised statement the lease promises and queues it through Approvals.
 
 ### 4.1 A lease lifecycle
 
+> **Status (2026-11-25):** built and tested as Phase A, not deployed. See `docs/CHANGELOG.md`.
+> - **Robert's decisions:**
+>   - An e-signature or an uploaded wet-signed scan both count as signed.
+>   - Rent months are created by the move-in payment (deposit + first month) on the signed lease, as calendar months from the start month.
+> - **Differences from the sketch above:**
+>   - Signing is tracked by `signature_status`, so there is no separate SENT_FOR_SIGNATURE stage.
+>   - ACTIVE is reached by the move-in payment plus the start date, not by signature alone.
+
 `DRAFT → SENT_FOR_SIGNATURE → SIGNED → ACTIVE → NOTICE → ENDED (EXPIRED | TERMINATED)`, with
 `HOLDING_OVER` treated as month-to-month. Each transition drives a side effect that is manual or missing today:
 
@@ -367,6 +379,11 @@ STD-13: add a new payments-lines table, dual-write from `recordRentPayment()`, b
 period, then switch reads.
 
 ### 4.3 One unit status
+
+> **Status (2026-11-26):** built and tested as Phase B, not deployed (`lib/unit-status.ts`; see `docs/CHANGELOG.md`).
+> - RESERVED comes from a DRAFT lease only. A deposit or an approval doesn't reserve a unit yet: §3.4's "mark the unit
+>   reserved and decline the others" is still to do.
+> - Completing an EXIT checklist no longer relists the unit (§3.1).
 
 Derive it from the lease and the listing:
 `VACANT (not ready) → LISTED → RESERVED (approved/deposit) → LET (signed, not started) → OCCUPIED → NOTICE → VACANT`.

@@ -277,7 +277,10 @@ Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELO
 - **Leasing audit (2026-11-24): everything in its §2 (the 8 live bugs and the smaller items) is fixed and DEPLOYED 2026-11-25** (commit `eed13c7`, pushed; API + frontend, no migration).
   - Tenant-facing rent crons moved to 08:00–09:00 TT on the VM (2026-11-25; `docs/ops-scripts.md`). `rent-arrears-escalation.sh` is installed (`30 9 * * *`).
   - **Expect after deploy:** the morning brief's late count rises, because every unpaid month past due is now LATE. The first escalation run may also queue approvals for months 7–20 days overdue; review them before approving.
-  - **Still open:** the structural gaps (no lease lifecycle, no rent ledger, renewals unreachable — §4 of the audit) and the rest of §3–§6.
+  - **Lease lifecycle (§4.1, Phase A): built and tested 2026-11-25, NOT deployed or committed.** Deploy order: apply migration 067 to production first, then the API + web deploy. Detail: `docs/CHANGELOG.md`.
+  - **One unit status (§4.3, Phase B): built and tested 2026-11-26, NOT deployed or committed.** No migration of its own; deploy it with Phase A. It removes the automatic listing when a move-out checklist is completed.
+  - **Found 2026-11-26, not fixed:** handover `completed_at` is never set (the welcome pack has never sent), and the WhatsApp webhook processes unsigned requests. Detail: `docs/CHANGELOG.md`.
+  - **Still open:** renewal offers (§3.11), the rent ledger (§4.2), and the rest of §3–§6.
   - **Landlord Business Surcharge Q4 is due 31 Dec 2026.**
   - Detail: `docs/leasing-audit-2026-11.md`
 

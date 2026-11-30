@@ -19,6 +19,7 @@ import { logger } from './logger';
 import { getSubmission, downloadSignedPdf } from './documenso';
 import { minioClient, ensureBucket, mediaObjectKey, BUCKET_SIGNED_DOCUMENTS } from './minio';
 import { sendTemplate } from './whatsapp';
+import { markLeaseSignedTx } from '../routes/properties/lease-lifecycle';
 
 // jag_properties is single-owner (Robert) — same fallback constant lib/notifications.ts uses.
 const OWNER_ID = process.env['NOTIFY_OWNER_USER_ID'] ?? '95ca3f77-60ba-4a0f-af70-2832b247b525';
@@ -41,15 +42,18 @@ export async function completeLeaseSigning(documentId: string): Promise<boolean>
   await minioClient.putObject(BUCKET_SIGNED_DOCUMENTS, key, pdf, pdf.length, { 'Content-Type': 'application/pdf' });
 
   const copyToken = randomUUID();
-  await withOwnerRLS(propertiesPool, OWNER_ID, async c =>
-    c.query(
+  // An e-signature makes the lease SIGNED (DRAFT → SIGNED), in the same
+  // transaction as the signature record (lease-lifecycle.ts).
+  await withOwnerRLS(propertiesPool, OWNER_ID, async c => {
+    await c.query(
       `UPDATE prop_lease_agreements
        SET    signature_status = 'SIGNED', signed_pdf_object_key = $1,
               agreement_signed_at = NOW(), signed_copy_token = $2
        WHERE  id = $3`,
       [key, copyToken, lease.id],
-    ),
-  );
+    );
+    await markLeaseSignedTx(c, OWNER_ID, lease.id);
+  });
   const tenant = await withOwnerRLS(propertiesPool, OWNER_ID, async c =>
     c.query(
       `SELECT pt.phone AS tenant_phone,

@@ -3,18 +3,12 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { propertiesApi } from '../../api/properties'
 import type { Lease } from '../../types/properties'
+import { isOccupying, leaseStageClass, useLeaseStageLabel } from '../../lib/leaseStages'
 
 // Flat cross-property lease list. Consumes GET /properties/leases, which was
 // dead until Phase 1a moved it out from behind `GET /:id` — every other lease
 // route is nested under /:propertyId/leases, so there was no way to see the
 // portfolio's leases in one place.
-
-const STATUS_STYLES: Record<string, string> = {
-  ACTIVE:     'bg-green-900/40 text-green-300 border-green-700',
-  PENDING:    'bg-amber-900/40 text-amber-300 border-amber-700',
-  EXPIRED:    'bg-slate-700 text-slate-400 border-slate-600',
-  TERMINATED: 'bg-red-900/40 text-red-300 border-red-700',
-}
 
 const SIGNATURE_STYLES: Record<string, string> = {
   SIGNED:            'bg-green-900/40 text-green-300 border-green-700',
@@ -48,6 +42,7 @@ function daysUntil(dateStr: string): number {
 
 export default function LeasesPanel() {
   const { t } = useTranslation()
+  const stageLabel = useLeaseStageLabel()
   const [propertyId, setPropertyId] = useState('')
   const [status, setStatus] = useState('')
 
@@ -64,7 +59,8 @@ export default function LeasesPanel() {
     }),
   })
 
-  const active = leases.filter(l => l.status === 'ACTIVE').length
+  // Living there now: ACTIVE, NOTICE or HOLDING_OVER (lib/leaseStages.ts).
+  const active = leases.filter(l => isOccupying(l.status)).length
   const expiringSoon = leases.filter(
     l => l.status === 'ACTIVE' && l.end_date && daysUntil(l.end_date) >= 0 && daysUntil(l.end_date) <= 60,
   ).length
@@ -87,10 +83,9 @@ export default function LeasesPanel() {
           onChange={e => setStatus(e.target.value)}
         >
           <option value="">{t('tenancy.leases.allStatuses', 'All statuses')}</option>
-          <option value="ACTIVE">{t('tenancy.leases.status.ACTIVE', 'Active')}</option>
-          <option value="PENDING">{t('tenancy.leases.status.PENDING', 'Pending')}</option>
-          <option value="EXPIRED">{t('tenancy.leases.status.EXPIRED', 'Expired')}</option>
-          <option value="TERMINATED">{t('tenancy.leases.status.TERMINATED', 'Terminated')}</option>
+          {['DRAFT', 'SIGNED', 'ACTIVE', 'NOTICE', 'HOLDING_OVER', 'EXPIRED', 'TERMINATED'].map(s => (
+            <option key={s} value={s}>{stageLabel(s)}</option>
+          ))}
         </select>
 
         <div className="ml-auto flex items-center gap-2 text-xs">
@@ -160,8 +155,8 @@ export default function LeasesPanel() {
                       {fmtTTD(l.monthly_rent, l.currency)}
                     </td>
                     <td className="px-3 py-2">
-                      <span className={`text-xs px-1.5 py-0.5 rounded border ${STATUS_STYLES[l.status] ?? STATUS_STYLES['EXPIRED']}`}>
-                        {t(`tenancy.leases.status.${l.status}`, l.status)}
+                      <span className={`text-xs px-1.5 py-0.5 rounded border ${leaseStageClass(l.status)}`}>
+                        {stageLabel(l.status)}
                       </span>
                     </td>
                     <td className="px-3 py-2 text-right">

@@ -14,13 +14,14 @@ import { sendTemplate } from '../../lib/whatsapp';
 import { nextDocNumber } from '../../lib/doc-numbers';
 import { depositRecipient } from '../../lib/tenant-lookup';
 import { escapeHtml, isoDate } from '../../lib/html';
+import type { PoolClient } from 'pg';
 
 export const depositsRouter = Router();
 
 const IdParam = z.object({ id: z.string().uuid() });
 const PayMethodEnum = z.enum(['BANK_TRANSFER','CHEQUE','CASH']);
 
-const CreateDepositSchema = z.object({
+export const CreateDepositSchema = z.object({
   unit_id:           z.string().uuid(),
   lease_id:          z.string().uuid().optional(),
   application_id:    z.string().uuid().optional(),
@@ -73,92 +74,111 @@ depositsRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
   } catch (e) { next(e); }
 });
 
+export type CreateDepositInput = z.infer<typeof CreateDepositSchema>;
+export type DepositRow = Record<string, unknown> & { id: string; tenant_id: string | null; receipt_number: string };
+
+/**
+ * Inserts a deposit inside the caller's transaction (the route below, and the
+ * lease move-in step in lease-lifecycle.ts). Sends nothing: call
+ * sendDepositReceipt() after COMMIT.
+ */
+export async function createDepositTx(
+  client: PoolClient, ownerId: string, body: CreateDepositInput,
+): Promise<{ row: DepositRow; unitNumber: string | undefined; replay: boolean }> {
+  // STD-11: a repeat of a request that already succeeded (same idempotency
+  // key — a retry after a timeout or an error shown for a save that worked)
+  // returns the deposit already on file. No second row, no second receipt.
+  const { rows: [already] } = await client.query(
+    `SELECT * FROM prop_deposits WHERE idempotency_key = $1`, [body.idempotency_key],
+  );
+  if (already) return { row: already, unitNumber: undefined, replay: true };
+
+  // Same transaction as the INSERT below — the number's lock lasts until COMMIT.
+  const receiptNumber = await nextDocNumber(client, 'DEPOSIT_RECEIPT');
+
+  // A deposit is often taken right after an application is APPROVED, before
+  // any lease exists -- and just as often for a tenant who never went through
+  // the application flow at all. Resolve tenant_id from the most direct link
+  // available: an explicit tenant, then a lease, then an application. Only if
+  // all three are absent does it stay null (and the 063 backfill or the lease
+  // backfill in POST /properties/:propertyId/leases can still recover it).
+  let tenantId: string | null = body.tenant_id ?? null;
+  if (!tenantId && body.lease_id) {
+    const { rows: [la] } = await client.query(
+      `SELECT tenant_id FROM prop_lease_agreements WHERE id = $1`, [body.lease_id],
+    );
+    tenantId = la?.tenant_id ?? null;
+  }
+  if (!tenantId && body.application_id) {
+    const { rows: [ap] } = await client.query(
+      `SELECT tenant_id FROM prop_applications WHERE id = $1`, [body.application_id],
+    );
+    tenantId = ap?.tenant_id ?? null;
+  }
+
+  const { rows: unitRows } = await client.query(`SELECT unit_number FROM prop_units WHERE id = $1`, [body.unit_id]);
+
+  const { rows } = await client.query(
+    `INSERT INTO prop_deposits (owner_id, unit_id, lease_id, application_id, tenant_id, tenant_name,
+       amount_ttd, months_equivalent, payment_method, received_date, reference_bank, reference_number,
+       held_in_account, receipt_number, idempotency_key)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+    [ownerId, body.unit_id, body.lease_id ?? null, body.application_id ?? null, tenantId, body.tenant_name,
+     body.amount_ttd, body.months_equivalent ?? null, body.payment_method ?? null, body.received_date,
+     body.reference_bank ?? null, body.reference_number ?? null, body.held_in_account ?? null,
+     receiptNumber, body.idempotency_key],
+  );
+  return { row: rows[0], unitNumber: unitRows[0]?.unit_number as string | undefined, replay: false };
+}
+
+/**
+ * JAG_ONB_001 — the deposit receipt WhatsApp (tenant → application → unit's
+ * lease; see depositRecipient()). Call only after the deposit row is
+ * committed, and never let it turn a saved deposit into an error: the old
+ * lookup read tenant_phone/tenant_name off prop_lease_agreements (no such
+ * columns), threw on every call, and the client's retry recorded a second
+ * deposit.
+ */
+export async function sendDepositReceipt(
+  ownerId: string, row: DepositRow, body: CreateDepositInput, unitNumber: string | undefined,
+): Promise<void> {
+  if (!body.payment_method) return;
+  try {
+    const recipient = await withOwnerRLS(propertiesPool, ownerId, client =>
+      depositRecipient(client, { tenant_id: row.tenant_id, application_id: body.application_id, unit_id: body.unit_id }));
+    if (recipient?.tenant_phone) {
+      sendTemplate({
+        to: recipient.tenant_phone,
+        templateName: 'jag_onb_deposit_receipt_v2',
+        components: [{ type: 'body', parameters: [
+          { type: 'text', text: recipient.tenant_name ?? body.tenant_name },
+          { type: 'text', text: `TTD $${body.amount_ttd.toFixed(2)}` },
+          { type: 'text', text: body.received_date },
+          { type: 'text', text: body.payment_method ?? 'BANK_TRANSFER' },
+          { type: 'text', text: unitNumber ?? body.unit_id.slice(0, 8) },
+          { type: 'text', text: row.receipt_number },
+        ]}],
+      }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECEIPT_FAILED', error_message: (e as Error).message }));
+    }
+  } catch (e) {
+    logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECEIPT_LOOKUP_FAILED', record_id: row.id, error_message: (e as Error).message });
+  }
+}
+
 depositsRouter.post('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const ownerId = req.rlsCtx.userId;
     if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
     const body = CreateDepositSchema.parse(req.body);
 
-    const inserted = await withOwnerRLS(propertiesPool, ownerId, async client => {
-      // STD-11: a repeat of a request that already succeeded (same idempotency
-      // key — a retry after a timeout or an error shown for a save that worked)
-      // returns the deposit already on file. No second row, no second receipt.
-      const { rows: [already] } = await client.query(
-        `SELECT * FROM prop_deposits WHERE idempotency_key = $1`, [body.idempotency_key],
-      );
-      if (already) return { row: already, unitNumber: undefined, replay: true };
-
-      // Same transaction as the INSERT below — the number's lock lasts until COMMIT.
-      const receiptNumber = await nextDocNumber(client, 'DEPOSIT_RECEIPT');
-
-      // A deposit is often taken right after an application is APPROVED, before
-      // any lease exists -- and just as often for a tenant who never went through
-      // the application flow at all. Resolve tenant_id from the most direct link
-      // available: an explicit tenant, then a lease, then an application. Only if
-      // all three are absent does it stay null (and the 063 backfill or the lease
-      // backfill in POST /properties/:propertyId/leases can still recover it).
-      let tenantId: string | null = body.tenant_id ?? null;
-      if (!tenantId && body.lease_id) {
-        const { rows: [la] } = await client.query(
-          `SELECT tenant_id FROM prop_lease_agreements WHERE id = $1`, [body.lease_id],
-        );
-        tenantId = la?.tenant_id ?? null;
-      }
-      if (!tenantId && body.application_id) {
-        const { rows: [ap] } = await client.query(
-          `SELECT tenant_id FROM prop_applications WHERE id = $1`, [body.application_id],
-        );
-        tenantId = ap?.tenant_id ?? null;
-      }
-
-      const { rows: unitRows } = await client.query(`SELECT unit_number FROM prop_units WHERE id = $1`, [body.unit_id]);
-
-      const { rows } = await client.query(
-        `INSERT INTO prop_deposits (owner_id, unit_id, lease_id, application_id, tenant_id, tenant_name,
-           amount_ttd, months_equivalent, payment_method, received_date, reference_bank, reference_number,
-           held_in_account, receipt_number, idempotency_key)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-        [ownerId, body.unit_id, body.lease_id ?? null, body.application_id ?? null, tenantId, body.tenant_name,
-         body.amount_ttd, body.months_equivalent ?? null, body.payment_method ?? null, body.received_date,
-         body.reference_bank ?? null, body.reference_number ?? null, body.held_in_account ?? null,
-         receiptNumber, body.idempotency_key],
-      );
-      return { row: rows[0], unitNumber: unitRows[0]?.unit_number as string | undefined, replay: false };
-    });
+    const inserted = await withOwnerRLS(propertiesPool, ownerId, client => createDepositTx(client, ownerId, body));
     const row = inserted.row;
     if (inserted.replay) {
       logger.info({ entity: 'PROPERTIES', action: 'DEPOSIT_REPLAYED', record_id: row.id, user_id: ownerId });
       return void res.status(200).json(ok(row));
     }
     logger.info({ entity: 'PROPERTIES', action: 'DEPOSIT_RECORDED', record_id: row.id, user_id: ownerId });
-
-    // JAG_ONB_001 — deposit receipt to tenant (tenant → application → unit's lease;
-    // see depositRecipient()). The deposit row is already committed at this point,
-    // so nothing below may turn this into an error response: the old lookup read
-    // tenant_phone/tenant_name off prop_lease_agreements (no such columns), threw
-    // on every call, and the client's retry recorded a second deposit.
-    if (body.payment_method) {
-      try {
-        const recipient = await withOwnerRLS(propertiesPool, ownerId, client =>
-          depositRecipient(client, { tenant_id: row.tenant_id, application_id: body.application_id, unit_id: body.unit_id }));
-        if (recipient?.tenant_phone) {
-          sendTemplate({
-            to: recipient.tenant_phone,
-            templateName: 'jag_onb_deposit_receipt_v2',
-            components: [{ type: 'body', parameters: [
-              { type: 'text', text: recipient.tenant_name ?? body.tenant_name },
-              { type: 'text', text: `TTD $${body.amount_ttd.toFixed(2)}` },
-              { type: 'text', text: body.received_date },
-              { type: 'text', text: body.payment_method ?? 'BANK_TRANSFER' },
-              { type: 'text', text: inserted.unitNumber ?? body.unit_id.slice(0, 8) },
-              { type: 'text', text: row.receipt_number },
-            ]}],
-          }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECEIPT_FAILED', error_message: (e as Error).message }));
-        }
-      } catch (e) {
-        logger.warn({ entity: 'PROPERTIES', action: 'WA_DEPOSIT_RECEIPT_LOOKUP_FAILED', record_id: row.id, error_message: (e as Error).message });
-      }
-    }
+    await sendDepositReceipt(ownerId, row, body, inserted.unitNumber);
 
     res.status(201).json(ok(row));
   } catch (e) {

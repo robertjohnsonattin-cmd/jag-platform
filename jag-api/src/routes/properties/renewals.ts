@@ -11,7 +11,7 @@ import { propertiesPool } from '../../db/index';
 import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
 import { sendTemplate } from '../../lib/whatsapp';
-import { generateRentSchedule } from './rent-schedule';
+import { recordNoticeTx } from './lease-lifecycle';
 
 export const renewalsRouter = Router();
 
@@ -30,10 +30,12 @@ const PatchRenewalSchema = z.object({
   notes:            z.string().nullable().optional(),
 }).strict();
 
+// new_end_date is optional: a month-to-month renewal has none (the UI already
+// treated it as optional, so such a renewal used to fail validation).
 const RenewSchema = z.object({
   new_rent_ttd:  z.number().positive(),
   new_start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  new_end_date:   z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  new_end_date:   z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 }).strict();
 
 const VacateSchema = z.object({
@@ -189,29 +191,34 @@ renewalsRouter.post('/:id/renew', async (req: Request, res: Response, next: Next
       );
       if (!notice) return null;
 
+      // The renewal is a DRAFT carrying every term of the old lease (the deposit
+      // and due day used to reset to 0 and 1), linked by renews_lease_id. It
+      // goes through signing like any lease; its rent months start when it is
+      // signed (markLeaseSignedTx) and the old lease is EXPIRED by the daily
+      // lease check once the new one starts. It used to be ACTIVE at once,
+      // billing straight away, with the old lease EXPIRED immediately, even 60
+      // days before its end.
       const { rows: [newLease] } = await client.query(
         `INSERT INTO prop_lease_agreements
-           (owner_id, unit_id, property_id, tenant_id,
-            start_date, end_date, monthly_rent, status)
-         SELECT owner_id, unit_id, property_id, tenant_id,
-                $1, $2, $3, 'ACTIVE'
+           (owner_id, unit_id, property_id, tenant_id, lease_type, security_deposit, payment_due_day,
+            currency, late_fee_type, late_fee_value, late_fee_grace_days,
+            start_date, end_date, monthly_rent, status, renews_lease_id)
+         SELECT owner_id, unit_id, property_id, tenant_id, lease_type, security_deposit, payment_due_day,
+                currency, late_fee_type, late_fee_value, late_fee_grace_days,
+                $1, $2, $3, 'DRAFT', id
          FROM prop_lease_agreements WHERE id = $4
          RETURNING *`,
-        [body.new_start_date, body.new_end_date, body.new_rent_ttd, notice.lease_id],
+        [body.new_start_date, body.new_end_date ?? null, body.new_rent_ttd, notice.lease_id],
       );
 
       await client.query(
         `UPDATE prop_renewal_notices SET new_lease_id = $1, tenant_response = 'RENEWING' WHERE id = $2`,
         [newLease.id, id],
       );
-      await client.query(
-        `UPDATE prop_lease_agreements SET status = 'EXPIRED' WHERE id = $1`, [notice.lease_id],
-      );
       return { new_lease: newLease, notice_id: id };
     });
 
     if (!result) return void res.status(404).json(err('Renewal notice not found', 'NOT_FOUND'));
-    await generateRentSchedule(ownerId, result.new_lease.id);
     res.json(ok(result));
   } catch (e) { next(e); }
 });
@@ -231,7 +238,19 @@ renewalsRouter.post('/:id/vacate', async (req: Request, res: Response, next: Nex
          WHERE id = $3 AND owner_id = $4 RETURNING *`,
         [body.vacating_date, body.exit_inspection_scheduled_at ?? null, id, ownerId],
       );
-      return rows[0] ?? null;
+      const notice = rows[0] ?? null;
+      // Vacating puts the lease on NOTICE the same way Record notice does:
+      // months after the date waived, EXIT checklist drafted. It used to record
+      // the date and nothing else. Skipped if the lease isn't running.
+      if (notice) {
+        const { rows: [la] } = await client.query(
+          `SELECT property_id, status FROM prop_lease_agreements WHERE id = $1`, [notice.lease_id]);
+        if (la && (la.status === 'ACTIVE' || la.status === 'HOLDING_OVER')) {
+          await recordNoticeTx(client, la.property_id, notice.lease_id,
+            { vacate_date: body.vacating_date, note: 'recorded from the renewal notice' });
+        }
+      }
+      return notice;
     });
     if (!row) return void res.status(404).json(err('Renewal notice not found', 'NOT_FOUND'));
 

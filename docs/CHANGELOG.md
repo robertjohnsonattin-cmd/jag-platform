@@ -13,6 +13,81 @@ Newest entries are roughly at the top, matching the original ordering.
 
 ---
 
+- **One unit status (leasing audit §4.3, Phase B) — built and tested 2026-11-26, NOT deployed, NOT committed.**
+  **Deploy with Phase A** (it needs migration 067). Phase B has no migration of its own: the status is worked out when it is read.
+  - **The problem:** two flags were set separately, `is_rented` (occupancy) and `listing_status` (advertising), and nothing switched the listing off when a unit was let. The occupied production unit is still LISTED, so the booking page and the WhatsApp bot still offer it.
+  - **Statuses** (`lib/unit-status.ts`, `unitStateJoin()`), from the leases and the listing switch, never stored:
+    - VACANT, LISTED (switched on and free), RESERVED (a DRAFT lease), LET (SIGNED), OCCUPIED (ACTIVE or HOLDING_OVER, or marked by hand with no lease on file), NOTICE.
+    - Each row also carries `advertised`, `available`, `available_from` (NOTICE: the day after the tenant leaves), `next_tenant` and `has_lease`.
+  - **Everything that offers a unit now reads `advertised`:** the public booking page (GET and the screening POST), the `/book/<slug>` link preview, the WhatsApp bot's greeting list and unit tap, the stale-listing alert and the SMS broadcast. A unit on notice can be listed early (List Early), and is offered as "available from <date>".
+  - **The listing switch goes off by itself once a unit is let:** at signing (`markLeaseSignedTx`), when notice is withdrawn, when a unit is marked occupied by hand, and in the daily lease check (`unlistTakenUnitsTx`; the count is `lease_stages.unlisted`). The daily check will switch off the drifted production unit on its first run.
+    - A RESERVED unit keeps its switch, so it is back on the market if the draft is deleted.
+    - A lease ending never re-advertises a unit.
+  - **Refusals:**
+    - List on a unit that isn't free → 409 `UNIT_NOT_AVAILABLE`, with the reason.
+    - Marking occupancy by hand once a lease is on file → 409 `OCCUPANCY_FOLLOWS_LEASE`.
+    - The schedule-a-viewing link closes (409) once the unit is let or reserved.
+  - **Behaviour changes to know:**
+    - Completing a move-out (EXIT) checklist no longer lists the unit and broadcasts to past enquirers (`triggerAutoListing` removed). List it from Units when it's ready, or early while the tenant is on notice.
+    - `GET /public/book/:slug` used to return the whole unit row and the street address (`u.*`, `address_line1`), internal notes included. It now returns only what the booking page shows.
+  - **UI:**
+    - One status badge with a detail line ("free from 16 Dec 2026 · advertised", "lease starts 01 Dec 2026", "no lease on file") in Units and on the property's Units tab. The Units status filter uses the new statuses.
+    - "Mark rented / Mark vacant" shows only when no lease is on file.
+    - The listing dialog explains why a unit can't be listed, and offers List Early on notice.
+  - **Tests:** `unit-status.test.ts` (9) and `unit-status-routes.test.ts` (10: the real routers, with WhatsApp, Calendar and MinIO mocked), plus the 39 leasing tests. 58 of 58 pass as `jag_app` against a disposable postgres:18 with all 67 migrations.
+    - Both apps typecheck and the web app builds.
+    - Units, the property's Units tab and the listing dialog were clicked through against a mock API.
+  - **Found while doing this (not fixed):**
+    - Nothing ever sets `prop_handover_checklists.completed_at`: no screen sends it, and the Documenso completion doesn't set it. So the ENTRY welcome pack (JAG_ONB_003) has never gone out, the old EXIT auto-listing never fired, and Tenant 360 never shows a handover as done.
+    - `POST /internal/whatsapp/webhook` checks the signature only when the `X-Hub-Signature-256` header is present, so an unsigned request is processed as a real inbound message. Requiring the signature is a small fix, but it touches the live inbound path.
+    - The app-level error handler answers every thrown error with a 500, whatever `status` / `code` it carries (`docs/rules/api-conventions.md`).
+
+- **Lease lifecycle stages (leasing audit §4.1, Phase A) — built and tested 2026-11-25, NOT deployed, NOT committed.**
+  **Deploy order:** apply migration `067_lease_lifecycle.sql` to production first, then the API + web deploy. New leases are written as DRAFT, which the old CHECK rejects.
+  - **Robert's decisions (2026-11-25):**
+    - An e-signature or an uploaded wet-signed scan both make a lease Signed.
+    - Rent months are created when the deposit and first month's rent are recorded on the signed lease, as calendar months from the start month.
+  - **Read-only production counts beforehand:** one lease (ACTIVE, e-signed, billing), which stays ACTIVE. Of 25 units, one is occupied but still LISTED: the §4.3 drift, live.
+  - **Stages:** DRAFT → SIGNED → ACTIVE → NOTICE → EXPIRED / TERMINATED, plus HOLDING_OVER, which follows the lease's own HOLDING OVER clause (a tenant at will, billed monthly).
+    - The shared lists are in `lib/lease-stages.ts`.
+    - `is_rented` now means ACTIVE, NOTICE or HOLDING_OVER, so an unsigned lease no longer counts as occupied.
+  - **Transitions** (`routes/properties/lease-lifecycle.ts`):
+    - Creating a lease makes a DRAFT. Documenso completion or the wet-signed upload moves it to SIGNED (`markLeaseSignedTx`).
+    - **Record move-in payment** (`GET/POST …/leases/:id/move-in`) records the deposit still owed and the first month together and creates the months. The lease turns ACTIVE on its start date. It is idempotent, and refuses a deposit shortfall unless told to start anyway.
+    - **Record notice / Withdraw notice** (`POST …/notice`, `…/notice/withdraw`) waive or restore the months after the vacate date, and draft or remove the EXIT checklist.
+    - End lease refuses a draft, and cancels a signed lease that hasn't moved in.
+  - **Daily lease check** (`advanceLeaseStages`) runs inside the 05:30 and 08:00 TT rent crons, so there is no new cron:
+    - SIGNED → ACTIVE on the start date.
+    - A lease superseded by its renewal, or by a later signed lease on the unit, has its overlapping months waived. It is EXPIRED once the new lease starts.
+    - Otherwise, a lease past its end date becomes HOLDING_OVER, and rolling months are topped up 12 ahead.
+  - **Renewals:**
+    - `/renew` now creates a DRAFT renewal carrying every term (the deposit and due day used to reset to 0 and 1). It is linked by `renews_lease_id` and bills from signature.
+    - The old lease is no longer EXPIRED on the spot.
+    - `new_end_date` is optional; month-to-month renewals used to fail.
+    - `/vacate` now puts the lease on NOTICE.
+  - **Code that tested `status = 'ACTIVE'` now uses the stages:**
+    - tenant lookups and WhatsApp tenant detection
+    - document expiry
+    - the handover tenant pick (ENTRY now picks the incoming tenant)
+    - unit lists (one lease per unit via LATERAL, plus `lease_status`)
+    - listing comparables, property detail, the expiring-leases list, and the flat Leases filter
+  - **UI** (`LeaseLifecycleModals.tsx`, `lib/leaseStages.ts`):
+    - Each lease row shows a stage badge, a next-step line and stage-specific buttons. Send for signature appears only on drafts, and Generate schedule only once the lease is billing.
+    - End lease defaults to the vacate date for a lease on notice, and explains cancellation for a signed lease.
+  - **Also fixed:**
+    - `calculateFirstPeriodRent` parsed `YYYY-MM-DD` as UTC midnight, a day early on a TT-time machine.
+    - `recordRentPayment` and deposit creation are split into in-transaction parts, so the move-in step is one transaction.
+  - **Tests:** `lease-lifecycle.test.ts` (13 cases), leasing-fixes (21) and manual-intake (5): 39 of 39 pass as `jag_app` against a disposable postgres:18 with all 67 migrations.
+    - 067 re-runs cleanly, and its backfill was checked on legacy-style rows.
+    - Both apps typecheck and the web app builds.
+    - The dialogs were clicked through against a mock API.
+  - **Still open:**
+    - one unit status (§4.3)
+    - renewal offers and the D-90 notice (§3.11); renewals are still unreachable from the UI
+    - the move-in payment request still goes out at send-for-signing (§3.7)
+
+---
+
 - **Leasing audit — 8 live bugs and the smaller §2 items fixed — DEPLOYED 2026-11-25** (commit `eed13c7`, pushed; API + frontend, no migration; Robert signed off). Deployed with `deploy.sh --no-commit --no-push` because of the unrelated untracked `scripts/gps-battery-report.js`. **Verified:** the API container restarted at 14:55 UTC and is healthy, with 0 restarts and no error log lines; every new function is present in `/app/dist`; the live `index-DdDp7mVN.js` matches the local build, and `Properties-hmY9n2YZ.js` serves the new End lease and Rent-tab text. ZAP was skipped (no `ZAP_SCAN_PASSWORD`). `rent-arrears-escalation.sh` was found installed (`30 9 * * *`). **Afterwards, with Robert's OK, the VM crontab was edited:** `rent-reminders` 07:00→12:00 UTC, `renewal-notices` 08:00→13:00 and `rent-missed-d1` 09:00→13:00 (08:00–09:00 TT). Only those three hour fields changed (diff checked before install); the old crontab is saved as `~/crontab.backup.20261125-150558`. The audit (`docs/leasing-audit-2026-11.md`, 2026-11-24) found them by reading code; each was then confirmed by running the old SQL against a `postgres:18` built from all 66 `jag_properties` migrations (`column "tenant_phone" does not exist`, `relation "prop_maintenance_requests" does not exist`, …). Fixes:
   1–3. **Deposit record, deposit reconcile, ENTRY handover completion** saved and then errored on every call. They read `tenant_phone`/`tenant_name`/`rent_amount_ttd` off `prop_lease_agreements`, which has none of those columns. The lookups now live in `lib/tenant-lookup.ts` (`depositRecipient`, `checklistLease`) with real columns, and notification failures after a committed write are logged, never returned. Deposit POST is now idempotent: a replayed key returns the deposit on file. The form keeps one key per opened form; it used to make a new key per click, so a retry made a duplicate. The reconcile default refund wording changed from "within 14 days" to 30, which is what the lease says. The welcome pack and the EXIT auto-listing now fire only on the save that completes the checklist (`FOR UPDATE` read of `completed_at`), not on every re-save.
   4. **WhatsApp tenant detection.** `findTenantByPhone()` matches the last 7 digits of `phone`/`phone2`/`whatsapp_alt`; the old code used an exact `pt.phone = $1`, which missed hand-typed `+1-868-…` numbers. It runs *before* the enquiry step, so a tenant is no longer filed as a NEW_LEAD or sent the unit-list greeting. A tenant message with no keyword match now gives Robert a tier-2 notification instead of the prospect flow. WhatsApp-created tickets now carry `tenant_id`/`lease_id`/`property_id` and the tenant's name.

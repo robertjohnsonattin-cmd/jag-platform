@@ -19,3 +19,9 @@ Custom attributes **MUST** be declared via `PUT /admin/realms/jag/users/profile`
 
 ### WebAuthn
 `KC_WEBAUTHN_RP_ID` is bound at registration and **cannot be changed**. Run `keycloak-webauthn-setup.sh` with `KC_WEBAUTHN_RP_ID=jabco.tt` before any user registers a device on production.
+
+### Thrown errors always become a 500 (found 2026-11-26)
+The app-level error handler in `src/index.ts` answers every error passed to `next(e)` with HTTP 500 and
+`INTERNAL_SERVER_ERROR`, whatever `status` / `code` the error carries. A route that wants a 404, 409 or 422 must send it
+itself: return a sentinel from the `withOwnerRLS` callback and answer after it (as the `units.ts` PATCH does), or catch
+the error and map it (as `properties.ts` does with `leaseChangeError`).

@@ -5,6 +5,7 @@ import type {
   PropertyTaxRecord, Inspection, ArrearsRecord, LeaseExpiryRecord,
   FinancialSummary, PropertyDocument, UtilityAccount, Unit, UnitListRow, UnitPhoto, PropertyValuationHistory,
   TenantDocument, TenantDocType, LeasePatch, LeaseUpdateResult, LeaseEndResult,
+  MoveInState, MoveInInput, MoveInResult, NoticeResult, WithdrawNoticeResult,
 } from '../types/properties'
 
 function qs(params?: Record<string, string | number | undefined>): string {
@@ -219,6 +220,15 @@ export const propertiesApi = {
 
   endLease: (propertyId: string, leaseId: string, body: { end_date: string; outcome?: 'EXPIRED' | 'TERMINATED'; note?: string }) =>
     api.post<LeaseEndResult>(`/properties/${propertyId}/leases/${leaseId}/end`, body),
+  // Lease lifecycle (lease-lifecycle.ts): move-in payment, notice to vacate.
+  getMoveIn: (propertyId: string, leaseId: string) =>
+    api.get<MoveInState>(`/properties/${propertyId}/leases/${leaseId}/move-in`),
+  recordMoveIn: (propertyId: string, leaseId: string, body: MoveInInput) =>
+    api.post<MoveInResult>(`/properties/${propertyId}/leases/${leaseId}/move-in`, body),
+  recordNotice: (propertyId: string, leaseId: string, body: { vacate_date: string; received_on?: string; note?: string }) =>
+    api.post<NoticeResult>(`/properties/${propertyId}/leases/${leaseId}/notice`, body),
+  withdrawNotice: (propertyId: string, leaseId: string) =>
+    api.post<WithdrawNoticeResult>(`/properties/${propertyId}/leases/${leaseId}/notice/withdraw`, {}),
 
   // ── Documents ────────────────────────────────────────────────────────────────
   getDocuments: (propertyId: string) =>
@@ -248,7 +258,7 @@ export const propertiesApi = {
     api.get<Unit[]>(`/properties/${propertyId}/units`),
 
   /** Flat cross-property unit list. All filters optional — omit them for every unit. */
-  listUnits: (params?: { property_id?: string; listing_status?: string; is_rented?: 'true' | 'false' }) =>
+  listUnits: (params?: { property_id?: string; unit_status?: string; listing_status?: string; is_rented?: 'true' | 'false' }) =>
     api.get<UnitListRow[]>(`/properties/units${qs(params)}`),
 
   createUnit: (propertyId: string, body: Record<string, unknown>) =>

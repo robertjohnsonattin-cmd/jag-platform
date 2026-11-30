@@ -194,7 +194,11 @@ export function EndLeaseModal({ propertyId, lease, onClose, onEnded }: {
   const { t } = useTranslation()
   const today = localISODate()
   const agreedEnd = dateOnly(lease.end_date)
-  const [endDate, setEndDate] = useState(today)
+  // On notice: the vacate date, once it has come. Signed but not moved in:
+  // ending it cancels it (the API waives every unpaid month).
+  const vacate = dateOnly(lease.vacate_date)
+  const notMovedIn = lease.status === 'SIGNED'
+  const [endDate, setEndDate] = useState(lease.status === 'NOTICE' && vacate && vacate <= today ? vacate : today)
   // Reaching the agreed end date is an expiry; leaving before it is a termination.
   const suggested: 'EXPIRED' | 'TERMINATED' = agreedEnd && endDate >= agreedEnd ? 'EXPIRED' : 'TERMINATED'
   const [outcome, setOutcome] = useState<'AUTO' | 'EXPIRED' | 'TERMINATED'>('AUTO')
@@ -228,15 +232,20 @@ export function EndLeaseModal({ propertyId, lease, onClose, onEnded }: {
         <h2 className="text-lg font-semibold mb-1 text-white">{t('leaseEnd.title', 'End lease')}</h2>
         <p className="text-xs text-slate-400 mb-4">{tenantOf(lease)}</p>
         <p className="text-xs text-slate-300 mb-4">
-          {t('leaseEnd.explain', "Use this once the tenant has moved out. Rent periods after the last day are cancelled; paid periods, receipts and payment slips are all kept. Nothing is deleted.")}
+          {notMovedIn
+            ? t('leaseEnd.cancelExplain', "The tenant hasn't moved in. Ending this lease cancels it: every unpaid rent month is waived; anything paid is kept for you to refund or keep.")
+            : t('leaseEnd.explain', "Use this once the tenant has moved out. Rent periods after the last day are cancelled; paid periods, receipts and payment slips are all kept. Nothing is deleted.")}
         </p>
         <div className="space-y-3">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">{t('leaseEnd.lastDay', "Tenant's last day")}</label>
+            <label className="block text-xs text-slate-400 mb-1">
+              {notMovedIn ? t('leaseEnd.cancelledOn', 'Cancelled on') : t('leaseEnd.lastDay', "Tenant's last day")}
+            </label>
             <input type="date" value={endDate} max={today} onChange={e => setEndDate(e.target.value)} className={cls} />
             {agreedEnd && <p className="text-xs text-slate-500 mt-1">{t('leaseEnd.agreedEnd', 'Agreement end date: {{date}}', { date: agreedEnd })}</p>}
           </div>
-          <div>
+          {/* A cancellation before move-in is always TERMINATED (the API sets it). */}
+          {!notMovedIn && <div>
             <label className="block text-xs text-slate-400 mb-1">{t('leaseEnd.outcome', 'How it ended')}</label>
             <select value={outcome} onChange={e => setOutcome(e.target.value as typeof outcome)} className={cls}>
               <option value="AUTO">
@@ -247,7 +256,7 @@ export function EndLeaseModal({ propertyId, lease, onClose, onEnded }: {
               <option value="EXPIRED">{t('leaseEnd.expired', 'Expired')}</option>
               <option value="TERMINATED">{t('leaseEnd.terminated', 'Terminated')}</option>
             </select>
-          </div>
+          </div>}
           <div>
             <label className="block text-xs text-slate-400 mb-1">{t('common.notes')}</label>
             <input value={note} onChange={e => setNote(e.target.value)} maxLength={500} className={cls}

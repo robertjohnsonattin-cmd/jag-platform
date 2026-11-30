@@ -16,18 +16,21 @@
 //
 // All three run inside the caller's withOwnerRLS transaction (owner-scoped RLS)
 // and throw Error objects carrying { status, code, blocking? } for the route.
+// The lease stages these respect (DRAFT … HOLDING_OVER) and the other
+// transitions are in lib/lease-stages.ts and lease-lifecycle.ts.
 
 import type { PoolClient } from 'pg';
 import { generateRentScheduleTx } from './rent-schedule';
+import { OCCUPYING_SQL, ENDED } from '../../lib/lease-stages';
 
-type LeaseError = Error & { status: number; code: string; blocking?: Record<string, number> };
+export type LeaseError = Error & { status: number; code: string; blocking?: Record<string, number> };
 
-function fail(status: number, code: string, message: string, blocking?: Record<string, number>): LeaseError {
+export function fail(status: number, code: string, message: string, blocking?: Record<string, number>): LeaseError {
   return Object.assign(new Error(message), { status, code, ...(blocking ? { blocking } : {}) });
 }
 
 /** YYYY-MM-DD for a PG DATE (node-pg hands DATE back as a Date at local midnight) or an ISO string. */
-function ymd(v: unknown): string | null {
+export function ymd(v: unknown): string | null {
   if (v == null) return null;
   if (typeof v === 'string') return v.slice(0, 10);
   const d = v as Date;
@@ -35,24 +38,47 @@ function ymd(v: unknown): string | null {
 }
 
 const SIGNED = ['SIGNED', 'PARTIALLY_SIGNED'];
-const ENDED  = ['EXPIRED', 'TERMINATED'];
 
-/** Recompute is_rented on the unit and the property from what is ACTIVE now. */
-async function refreshOccupancy(c: PoolClient, propertyId: string, unitId: string | null): Promise<void> {
+/** Recompute is_rented on the unit and the property: occupied while a lease is ACTIVE, NOTICE or HOLDING_OVER. */
+export async function refreshOccupancy(c: PoolClient, propertyId: string, unitId: string | null): Promise<void> {
   if (unitId) {
     await c.query(
       `UPDATE prop_units SET is_rented = EXISTS (
-         SELECT 1 FROM prop_lease_agreements WHERE unit_id = $1 AND status = 'ACTIVE')
+         SELECT 1 FROM prop_lease_agreements WHERE unit_id = $1 AND status IN ${OCCUPYING_SQL})
        WHERE id = $1`,
       [unitId],
     );
   }
   await c.query(
     `UPDATE prop_properties SET is_rented = EXISTS (
-       SELECT 1 FROM prop_lease_agreements WHERE property_id = $1 AND status = 'ACTIVE')
+       SELECT 1 FROM prop_lease_agreements WHERE property_id = $1 AND status IN ${OCCUPYING_SQL})
      WHERE id = $1`,
     [propertyId],
   );
+}
+
+/**
+ * Waives the lease's rent periods that start after `afterDate` and that nothing
+ * has happened on (unpaid, no payment slip). Anything with money or a slip on
+ * it is left for a person to look at. The reason goes into payment_reference
+ * as "WAIVED: <reason>", which is how withdrawNoticeTx finds its own waivers.
+ * ($2 text for the reference, $3 the date: one parameter used both ways makes
+ * PostgreSQL deduce two different types for it.)
+ */
+export async function waiveUntouchedPeriodsAfter(
+  c: PoolClient, leaseId: string, afterDate: string, reason: string,
+): Promise<number> {
+  const { rowCount } = await c.query(
+    `UPDATE prop_rent_schedule
+        SET status = 'WAIVED', payment_reference = 'WAIVED: ' || $2
+      WHERE lease_id = $1
+        AND status IN ('UPCOMING','REMINDER_SENT','LATE')
+        AND paid_amount_ttd IS NULL
+        AND payment_slip_object_key IS NULL
+        AND COALESCE(period_start_date, make_date(period_year, period_month, 1)) > $3::date`,
+    [leaseId, reason, afterDate],
+  );
+  return rowCount ?? 0;
 }
 
 // ── Delete ────────────────────────────────────────────────────────────────────
@@ -220,6 +246,9 @@ export async function endLeaseTx(
   );
   if (!lease) throw fail(404, 'LEASE_NOT_FOUND', 'Lease not found.');
   if (ENDED.includes(String(lease.status))) throw fail(409, 'LEASE_ALREADY_ENDED', 'This lease has already ended.');
+  if (lease.status === 'DRAFT' || lease.status === 'PENDING') {
+    throw fail(409, 'LEASE_NOT_SIGNED', 'This lease was never signed, so there is nothing to end. Delete the draft instead.');
+  }
 
   const { rows: [{ today }] } = await c.query<{ today: string }>(
     `SELECT ((now() AT TIME ZONE 'America/Port_of_Spain')::date)::text AS today`);
@@ -228,14 +257,23 @@ export async function endLeaseTx(
       'That date is in the future. Record the move-out on or after the day the tenant actually leaves.');
   }
   const start = ymd(lease.start_date) ?? '';
-  if (input.end_date < start) throw fail(422, 'VALIDATION_ERROR', 'The end date is before the lease started.');
+  // A signed lease that falls through before move-in is cancelled: it ends on
+  // its own start date and every untouched month is waived.
+  const cancelledBeforeMoveIn = lease.status === 'SIGNED' && input.end_date < start;
+  if (input.end_date < start && !cancelledBeforeMoveIn) {
+    throw fail(422, 'VALIDATION_ERROR', 'The end date is before the lease started.');
+  }
+  const endDate = cancelledBeforeMoveIn ? start : input.end_date;
 
   const agreedEnd = ymd(lease.end_date);
-  const outcome = input.outcome ?? (agreedEnd && input.end_date >= agreedEnd ? 'EXPIRED' : 'TERMINATED');
+  const outcome = cancelledBeforeMoveIn ? 'TERMINATED'
+    : input.outcome ?? (agreedEnd && endDate >= agreedEnd ? 'EXPIRED' : 'TERMINATED');
   // end_date becomes the real last day; the agreement's own end date is kept in
   // the notes so it isn't lost (it is also in the signed PDF).
-  const noteLine = `[Ended ${input.end_date} — ${outcome}`
-    + (agreedEnd && agreedEnd !== input.end_date ? ` (agreement end date was ${agreedEnd})` : '')
+  const noteLine = (cancelledBeforeMoveIn
+      ? `[Cancelled before move-in on ${input.end_date} — TERMINATED`
+      : `[Ended ${endDate} — ${outcome}`)
+    + (agreedEnd && agreedEnd !== endDate ? ` (agreement end date was ${agreedEnd})` : '')
     + (input.note ? `: ${input.note}` : '') + ']';
 
   const { rows: [updated] } = await c.query(
@@ -244,23 +282,15 @@ export async function endLeaseTx(
             notes = CASE WHEN notes IS NULL OR notes = '' THEN $4 ELSE notes || E'\n' || $4 END,
             last_modified_at = now(), updated_at = now()
       WHERE id = $1 RETURNING *`,
-    [leaseId, outcome, input.end_date, noteLine],
+    [leaseId, outcome, endDate, noteLine],
   );
 
-  // Periods that start after the last day are no longer owed. Anything with
-  // money or a slip on it is left for a person to look at.
-  // ($2 text for the reference, $3 the same value as a date — one parameter
-  // used both ways makes PostgreSQL deduce two different types for it.)
-  const { rowCount: waived } = await c.query(
-    `UPDATE prop_rent_schedule
-        SET status = 'WAIVED', payment_reference = 'WAIVED: lease ended ' || $2
-      WHERE lease_id = $1
-        AND status IN ('UPCOMING','REMINDER_SENT','LATE')
-        AND paid_amount_ttd IS NULL
-        AND payment_slip_object_key IS NULL
-        AND COALESCE(period_start_date, make_date(period_year, period_month, 1)) > $3::date`,
-    [leaseId, input.end_date, input.end_date],
-  );
+  // Periods that start after the last day are no longer owed. A cancellation
+  // waives from the start date itself, so its cut-off is the day before.
+  const cutOff = cancelledBeforeMoveIn
+    ? (await c.query<{ d: string }>(`SELECT ($1::date - 1)::text AS d`, [start])).rows[0].d
+    : endDate;
+  const waived = await waiveUntouchedPeriodsAfter(c, leaseId, cutOff, `lease ended ${endDate}`);
 
   const { rows: [open] } = await c.query<{ n: string; balance: string }>(
     `SELECT count(*) AS n, COALESCE(sum(amount_due_ttd - COALESCE(paid_amount_ttd, 0)), 0) AS balance
@@ -273,7 +303,7 @@ export async function endLeaseTx(
 
   return {
     lease: updated,
-    waived_periods: waived ?? 0,
+    waived_periods: waived,
     open_periods: Number(open.n),
     open_balance_ttd: parseFloat(String(open.balance ?? 0)),
   };

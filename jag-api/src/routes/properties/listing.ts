@@ -7,6 +7,10 @@
 // POST   /api/v1/properties/units/:id/photos
 // DELETE /api/v1/properties/units/:id/photos/:photoId
 // PATCH  /api/v1/properties/units/:id/listing-info
+//
+// Listing is refused (409 UNIT_NOT_AVAILABLE) unless the unit is free, or on
+// notice with nobody lined up (early advertising). Everything public reads
+// "advertised" from lib/unit-status.ts, never listing_status on its own.
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
@@ -16,6 +20,8 @@ import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
 import { sendTemplate } from '../../lib/whatsapp';
 import { BUCKET_PHOTOS, getPresignedPutUrl, getPresignedGetUrl, deleteObject, mediaObjectKey } from '../../lib/minio';
+import { CURRENT_SQL } from '../../lib/lease-stages';
+import { unitStateJoin, unitStateTx, notListableReason, ttDateLabel } from '../../lib/unit-status';
 
 export const listingRouter = Router({ mergeParams: true });
 
@@ -113,6 +119,13 @@ listingRouter.post('/list', async (req: Request, res: Response, next: NextFuncti
     });
     if (!unit) return void res.status(404).json(err('Unit not found', 'NOT_FOUND'));
 
+    // Only a free unit goes on the market, or one whose tenant is on notice with
+    // nobody lined up (advertised as available from the day after they leave).
+    const state = await withOwnerRLS(propertiesPool, ownerId, c => unitStateTx(c, id));
+    const blocked = state ? notListableReason(state) : null;
+    if (blocked) return void res.status(409).json(err(blocked, 'UNIT_NOT_AVAILABLE'));
+    const availableFrom = state?.available_from ?? null;
+
     const photoRows = await withOwnerRLS(propertiesPool, ownerId, async client => {
       const { rows } = await client.query(
         `SELECT object_key FROM prop_unit_photos WHERE unit_id = $1 ORDER BY display_order, created_at LIMIT 10`,
@@ -138,15 +151,17 @@ listingRouter.post('/list', async (req: Request, res: Response, next: NextFuncti
       return rows[0];
     });
     // JAG_ADV_001 — broadcast to all past enquirers for this property
-    broadcastNewListing(ownerId, unit as Record<string, unknown>, slug).catch(e =>
+    broadcastNewListing(ownerId, unit as Record<string, unknown>, slug, availableFrom).catch(e =>
       logger.warn({ entity: 'PROPERTIES', action: 'WA_BROADCAST_FAILED', error_message: (e as Error).message }),
     );
 
-    res.json(ok({ unit: updated, facebook_listing_id: fbListingId, booking_slug: slug }));
+    res.json(ok({ unit: updated, facebook_listing_id: fbListingId, booking_slug: slug, available_from: availableFrom }));
   } catch (e) { next(e); }
 });
 
-async function broadcastNewListing(ownerId: string, unit: Record<string, unknown>, slug: string): Promise<void> {
+async function broadcastNewListing(
+  ownerId: string, unit: Record<string, unknown>, slug: string, availableFrom: string | null,
+): Promise<void> {
   const { enquirers, area } = await withOwnerRLS(propertiesPool, ownerId, async client => {
     const { rows } = await client.query<Record<string, unknown>>(
       `SELECT DISTINCT ON (e.prospect_phone) e.prospect_phone, e.prospect_name
@@ -169,7 +184,8 @@ async function broadcastNewListing(ownerId: string, unit: Record<string, unknown
   // rent_amount is the actual asking rent Robert set; suggested_rent_recommended_ttd
   // is only Gemini's AI estimate — it must never outrank a real figure that's on file.
   const rent  = String(unit['rent_amount'] ?? unit['suggested_rent_recommended_ttd'] ?? '');
-  const avail = new Date().toLocaleDateString('en-TT', { day: 'numeric', month: 'long', year: 'numeric' });
+  // Today, or the day after a tenant on notice leaves.
+  const avail = ttDateLabel(availableFrom);
   const areaLabel = area || 'Trinidad';
 
   for (const contact of enquirers) {
@@ -196,61 +212,10 @@ async function broadcastNewListing(ownerId: string, unit: Record<string, unknown
   logger.info({ entity: 'PROPERTIES', action: 'WA_BROADCAST_COMPLETE', unit_id: unit['id'], sent: enquirers.length, severity: 'INFO' });
 }
 
-// Called automatically by handover.ts when an EXIT checklist is completed.
-// Idempotent: skips if the unit is already LISTED.
-export async function triggerAutoListing(ownerId: string, unitId: string): Promise<void> {
-  const unit = await withOwnerRLS(propertiesPool, ownerId, async client => {
-    const { rows } = await client.query(
-      `SELECT u.*, p.name AS property_name, p.address_line1, p.city
-       FROM prop_units u
-       LEFT JOIN prop_properties p ON p.id = u.property_id
-       WHERE u.id = $1`,
-      [unitId],
-    );
-    return rows[0] ?? null;
-  });
-  if (!unit) {
-    logger.warn({ entity: 'PROPERTIES', action: 'AUTO_LIST_SKIP', unit_id: unitId, reason: 'unit not found' });
-    return;
-  }
-  if (String(unit.listing_status) === 'LISTED') {
-    logger.info({ entity: 'PROPERTIES', action: 'AUTO_LIST_SKIP', unit_id: unitId, reason: 'already listed' });
-    return;
-  }
-
-  const slug = (unit.booking_slug as string | null) ??
-    `${String(unit.unit_number).toLowerCase().replace(/\s+/g, '-')}-${unitId.slice(0, 8)}`;
-
-  // Fetch photos for Facebook post
-  const photoRows = await withOwnerRLS(propertiesPool, ownerId, async client => {
-    const { rows } = await client.query(
-      `SELECT object_key FROM prop_unit_photos WHERE unit_id = $1 ORDER BY display_order, created_at LIMIT 10`,
-      [unitId],
-    );
-    return rows as Array<{ object_key: string }>;
-  });
-  const photoUrls = await Promise.all(
-    photoRows.map(p => getPresignedGetUrl(BUCKET_PHOTOS, p.object_key, 604800).catch(() => null)),
-  ).then(urls => urls.filter((u): u is string => u !== null));
-
-  const fbListingId = await postToFacebook(unit as Record<string, unknown>, photoUrls);
-
-  await withOwnerRLS(propertiesPool, ownerId, async client => {
-    await client.query(
-      `UPDATE prop_units
-       SET listing_status = 'LISTED', listed_at = NOW(),
-           facebook_listing_id = $1, facebook_listed_at = $2, booking_slug = $3
-       WHERE id = $4`,
-      [fbListingId, fbListingId ? new Date() : null, slug, unitId],
-    );
-  });
-
-  logger.info({ entity: 'PROPERTIES', action: 'AUTO_LISTED', unit_id: unitId, user_id: ownerId, photos: photoUrls.length });
-
-  broadcastNewListing(ownerId, unit as Record<string, unknown>, slug).catch(e =>
-    logger.warn({ entity: 'PROPERTIES', action: 'WA_BROADCAST_FAILED', error_message: (e as Error).message }),
-  );
-}
+// Nothing lists a unit automatically. Completing the move-out (EXIT) checklist
+// used to (triggerAutoListing), but the unit may need repairs first, and the
+// new-listing WhatsApp to past enquirers can't be taken back. Robert lists it
+// from Units when it's ready, or early while the tenant is on notice.
 
 listingRouter.post('/suggest-price', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -268,7 +233,7 @@ listingRouter.post('/suggest-price', async (req: Request, res: Response, next: N
         `SELECT u.bedrooms, u.bathrooms, l.monthly_rent, u.wasa_included
          FROM prop_units u
          JOIN prop_lease_agreements l ON l.unit_id = u.id
-         WHERE l.status = 'ACTIVE' AND u.bedrooms = $1 AND u.id != $2
+         WHERE l.status IN ${CURRENT_SQL} AND u.bedrooms = $1 AND u.id != $2
          LIMIT 5`,
         [u?.bedrooms ?? 0, id],
       );
@@ -365,6 +330,12 @@ listingRouter.post('/sms-broadcast', async (req: Request, res: Response, next: N
       return rows[0] ?? null;
     });
     if (!unit) return void res.status(404).json(err('Unit not found', 'NOT_FOUND'));
+    // The message carries the booking link, which only works while the unit is advertised.
+    const smsState = await withOwnerRLS(propertiesPool, ownerId, c => unitStateTx(c, id));
+    if (!smsState?.advertised) {
+      const why = (smsState && notListableReason(smsState)) ?? 'List the unit first: its booking link only works while it is listed.';
+      return void res.status(409).json(err(why, 'UNIT_NOT_AVAILABLE'));
+    }
 
     const bookingBase = process.env.PUBLIC_BOOKING_BASE_URL ?? 'https://jagcorporate.com/book';
     // rent_amount is the actual asking rent Robert set; suggested_rent_recommended_ttd
@@ -409,8 +380,9 @@ export async function handleAlertStale(req: Request, res: Response, next: NextFu
          FROM prop_units u
          LEFT JOIN prop_properties p ON p.id = u.property_id
          LEFT JOIN prop_viewings v ON v.unit_id = u.id
+         ${unitStateJoin('u', 'us')}
          WHERE u.owner_id = $1
-           AND u.listing_status = 'LISTED'
+           AND us.advertised
            AND u.listed_at IS NOT NULL
            AND u.listed_at < NOW() - ($2 || ' days')::INTERVAL
            AND (u.stale_alert_sent_at IS NULL OR u.stale_alert_sent_at < NOW() - INTERVAL '7 days')

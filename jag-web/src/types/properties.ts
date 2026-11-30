@@ -1,3 +1,5 @@
+import type { UnitStatus } from '../lib/unitStatus'
+
 export interface PropertyValuationHistory {
   id: string
   property_id: string
@@ -60,6 +62,12 @@ export interface Lease {
   notes?: string | null
   unit_id?: string | null
   signature_status?: 'UNSIGNED' | 'SENT' | 'PARTIALLY_SIGNED' | 'SIGNED' | 'DECLINED' | 'EXPIRED'
+  // Lifecycle (migration 067). `status` is the stage: DRAFT, SIGNED, ACTIVE, NOTICE,
+  // HOLDING_OVER, EXPIRED, TERMINATED (legacy PENDING = draft). See lib/leaseStages.ts.
+  move_in_paid_at?: string | null
+  notice_received_on?: string | null
+  vacate_date?: string | null
+  renews_lease_id?: string | null
   /** Only present on GET /properties/leases?tenant_id= (the property isn't already known from context there) */
   property_name?: string
   unit_number?: string | null
@@ -345,7 +353,20 @@ export interface Unit {
   is_rented: boolean
   notes: string | null
   created_at: string
+  /** The "advertise this unit" switch only. What the unit is: unit_status. */
   listing_status: 'VACANT' | 'LISTED' | 'OCCUPIED' | 'MAINTENANCE' | null
+  /** One status, worked out by the API from the leases and the switch (lib/unitStatus.ts). */
+  unit_status?: UnitStatus | null
+  /** NOTICE only: 'SIGNED' or 'DRAFT' when the next tenant's lease exists. */
+  next_tenant?: 'SIGNED' | 'DRAFT' | null
+  /** NOTICE only: the day the unit becomes free (YYYY-MM-DD); null once it is. */
+  available_from?: string | null
+  /** On the booking page and in the WhatsApp bot's list. */
+  advertised?: boolean
+  /** Free for a new tenant, so it can be listed. */
+  available?: boolean
+  /** A lease from draft to holding over is on the unit (occupancy then follows it). */
+  has_lease?: boolean
   listing_description: string | null
   wasa_included: boolean | null
   electricity_included: boolean | null
@@ -356,6 +377,8 @@ export interface Unit {
   listed_at: string | null
   // from join
   lease_id: string | null
+  lease_status?: string | null
+  lease_start_date?: string | null
   monthly_rent: string | null
   currency: string | null
   tenant_first_name: string | null
@@ -416,3 +439,40 @@ export interface PropertyDocument {
   created_at: string
   uploaded_by: string | null
 }
+
+// ── Lease lifecycle (lease-lifecycle.ts) ──────────────────────────────────────
+
+type PayMethod = 'BANK_TRANSFER' | 'CHEQUE' | 'CASH'
+
+/** GET /properties/:propertyId/leases/:leaseId/move-in */
+export interface MoveInState {
+  stage: string
+  move_in_paid_at: string | null
+  is_renewal: boolean
+  has_unit: boolean
+  tenant_name: string
+  deposit_required: number
+  deposit_held: number
+  deposit_outstanding: number
+  first_period: { start: string; end: string; amount_due: number; is_prorated: boolean; days_occupied: number; days_in_month: number }
+}
+
+/** POST /properties/:propertyId/leases/:leaseId/move-in */
+export interface MoveInInput {
+  first_rent: { paid_amount_ttd: number; paid_date: string; payment_method: PayMethod; payment_reference?: string; idempotency_key: string }
+  deposit?: { amount_ttd: number; received_date: string; payment_method: PayMethod; reference_number?: string; idempotency_key: string }
+  allow_deposit_shortfall?: boolean
+}
+
+export interface MoveInResult {
+  lease: Lease
+  replayed: boolean
+  schedule_created: number
+  first_period: Record<string, unknown>
+  deposit: Record<string, unknown> | null
+  deposit_required: number
+  deposit_held: number
+}
+
+export interface NoticeResult { lease: Lease; waived_periods: number; exit_checklist_id: string | null }
+export interface WithdrawNoticeResult { lease: Lease; restored_periods: number }

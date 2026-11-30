@@ -4,17 +4,15 @@ import { useTranslation } from 'react-i18next'
 import { propertiesApi } from '../../api/properties'
 import { ManageListingModal } from './PropertiesPanel'
 import type { UnitListRow } from '../../types/properties'
+import { UNIT_STATUSES, unitStatusClass, useUnitStatusLabel, useUnitStatusDetail, isOccupied } from '../../lib/unitStatus'
 
 // Flat cross-property unit list. Its reason to exist is the listing backlog:
 // 25 units, most of them still missing photos/description/rent, previously
 // only visible by opening each property in turn.
 
-const STATUS_STYLES: Record<string, string> = {
-  LISTED:      'bg-green-900/40 text-green-300 border-green-700',
-  VACANT:      'bg-amber-900/40 text-amber-300 border-amber-700',
-  OCCUPIED:    'bg-blue-900/40 text-blue-300 border-blue-700',
-  MAINTENANCE: 'bg-red-900/40 text-red-300 border-red-700',
-}
+// Each unit has one status (lib/unitStatus.ts), worked out by the API from its
+// leases and its listing switch. "Listed" in the counts means advertised: on the
+// booking page and in the WhatsApp bot's list.
 
 const fmtTTD = (v: string | number | null | undefined) =>
   v === null || v === undefined || v === ''
@@ -48,6 +46,8 @@ export default function UnitsPanel() {
   const [status, setStatus] = useState('')
   const [incompleteOnly, setIncompleteOnly] = useState(false)
   const [managing, setManaging] = useState<UnitListRow | null>(null)
+  const statusLabel = useUnitStatusLabel()
+  const statusDetail = useUnitStatusDetail()
 
   const { data: properties = [] } = useQuery({
     queryKey: ['properties', 'list'],
@@ -59,7 +59,7 @@ export default function UnitsPanel() {
     queryKey: unitsKey,
     queryFn: () => propertiesApi.listUnits({
       ...(propertyId ? { property_id: propertyId } : {}),
-      ...(status ? { listing_status: status } : {}),
+      ...(status ? { unit_status: status } : {}),
     }),
   })
 
@@ -70,8 +70,8 @@ export default function UnitsPanel() {
 
   const counts = useMemo(() => ({
     total: units.length,
-    listed: units.filter(u => u.listing_status === 'LISTED').length,
-    occupied: units.filter(u => u.is_rented).length,
+    listed: units.filter(u => u.advertised).length,
+    occupied: units.filter(u => isOccupied(u.unit_status)).length,
     incomplete: units.filter(u => readiness(u).done < 3).length,
   }), [units])
 
@@ -94,10 +94,7 @@ export default function UnitsPanel() {
           onChange={e => setStatus(e.target.value)}
         >
           <option value="">{t('properties.units.allStatuses', 'All statuses')}</option>
-          <option value="VACANT">{t('properties.units.status.VACANT', 'Vacant')}</option>
-          <option value="LISTED">{t('properties.units.status.LISTED', 'Listed')}</option>
-          <option value="OCCUPIED">{t('properties.units.status.OCCUPIED', 'Occupied')}</option>
-          <option value="MAINTENANCE">{t('properties.units.status.MAINTENANCE', 'Maintenance')}</option>
+          {UNIT_STATUSES.map(st => <option key={st} value={st}>{statusLabel(st)}</option>)}
         </select>
 
         <label className="flex items-center gap-2 text-sm text-slate-300">
@@ -161,7 +158,8 @@ export default function UnitsPanel() {
             <tbody className="divide-y divide-slate-700">
               {shown.map(u => {
                 const r = readiness(u)
-                const st = u.listing_status ?? 'VACANT'
+                const st = u.unit_status ?? 'VACANT'
+                const detail = statusDetail(u)
                 return (
                   <tr key={u.id} className="hover:bg-slate-700/20">
                     <td className="px-3 py-2 text-slate-100 whitespace-nowrap">{u.unit_number}</td>
@@ -178,9 +176,10 @@ export default function UnitsPanel() {
                       )}
                     </td>
                     <td className="px-3 py-2">
-                      <span className={`text-xs px-1.5 py-0.5 rounded border ${STATUS_STYLES[st] ?? STATUS_STYLES['VACANT']}`}>
-                        {t(`properties.units.status.${st}`, st)}
+                      <span className={`text-xs px-1.5 py-0.5 rounded border whitespace-nowrap ${unitStatusClass(st)}`}>
+                        {statusLabel(st)}
                       </span>
+                      {detail && <div className="text-[11px] text-slate-500 mt-0.5">{detail}</div>}
                     </td>
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-1 text-xs whitespace-nowrap">

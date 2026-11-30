@@ -25,6 +25,13 @@
 | `setup-minio-policy.sh` | one-time | — | Create `jag-app-buckets` IAM policy + attach to jag_app user; re-run after MinIO data wipe |
 | `fdw-rotate-password.sh` | manual | — | Resync FDW USER MAPPING passwords after jag_app PG credential rotation |
 
+**Daily lease check (2026-11-25, NOT deployed yet).** Once the lease-lifecycle code is deployed, `rent-reminders.sh`
+(`/send-reminders`, 08:00 TT) and `rent-arrears-escalation.sh` (`/queue-arrears-escalation`, 05:30 TT) both start with
+`advanceLeaseStages`. It moves SIGNED leases to ACTIVE on their start date, puts a lease past its end date on
+HOLDING_OVER (or EXPIRES it once a renewal starts), tops up rolling rent months, and switches off the listing of any
+unit that has been let (`lease_stages.unlisted`, leasing audit §4.3, 2026-11-26). A failure there is logged
+(`DAILY_STAGE_CHECK_FAILED`) and never stops the rent run. Both responses include `lease_stages`. No crontab change is needed.
+
 **Tenant-facing messages at 03:00–05:00 TT, and a daily "due in 5 days" (both fixed 2026-11-25).**
 Two problems were found by the 2026-11-24 leasing audit.
 

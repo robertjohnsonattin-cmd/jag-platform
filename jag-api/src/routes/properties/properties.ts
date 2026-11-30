@@ -22,8 +22,13 @@ import { generateLeaseAgreementPdf, type LeaseSignField } from '../../lib/lease-
 import { createSigningSubmission } from '../../lib/documenso';
 import { sendTemplate } from '../../lib/whatsapp';
 import { getPaymentDetails } from '../../lib/payment-config';
-import { calculateFirstPeriodRent } from './rent-schedule';
+import { calculateFirstPeriodRent, sendRentReceipt } from './rent-schedule';
 import { deleteLeaseTx, updateLeaseTx, endLeaseTx } from './lease-changes';
+import {
+  createLeaseTx, markLeaseSignedTx, moveInStateTx, recordMoveInTx, recordNoticeTx, withdrawNoticeTx,
+} from './lease-lifecycle';
+import { sendDepositReceipt } from './deposits';
+import { OCCUPYING_SQL } from '../../lib/lease-stages';
 import multer from 'multer';
 import { minioClient, ensureBucket, getObjectStream, mediaObjectKey, BUCKET_DOCUMENTS, BUCKET_SIGNED_DOCUMENTS } from '../../lib/minio';
 import PDFDocument from 'pdfkit';
@@ -360,7 +365,7 @@ propertiesRouter.get('/lease-expiry', async (req: Request, res: Response, next: 
            FROM   prop_lease_agreements la
            JOIN   prop_properties       p ON p.id = la.property_id
            JOIN   prop_property_tenants t ON t.id = la.tenant_id
-           WHERE  la.status = 'ACTIVE'
+           WHERE  la.status IN ('ACTIVE','HOLDING_OVER')
              AND  la.end_date  IS NOT NULL
              AND  la.end_date  <= CURRENT_DATE + INTERVAL '90 days'
            ORDER  BY la.end_date ASC`,
@@ -391,7 +396,7 @@ propertiesRouter.get('/:id', async (req: Request, res: Response, next: NextFunct
                     pt.first_name, pt.last_name, pt.company_name, pt.is_company, pt.email, pt.phone
              FROM   prop_lease_agreements la
              JOIN   prop_property_tenants pt ON pt.id = la.tenant_id
-             WHERE  la.property_id = $1 AND la.status = 'ACTIVE'`,
+             WHERE  la.property_id = $1 AND la.status IN ${OCCUPYING_SQL}`,
             [idParsed.data.id],
           ),
           c.query(
@@ -604,62 +609,14 @@ propertiesRouter.post('/:propertyId/leases', async (req: Request, res: Response,
 
     const client = await propertiesPool.connect();
     try {
-      const lease = await withOwnerRLS(client, req.rlsCtx, async (c) => {
-        // Verify property belongs to this owner
-        const prop = await c.query(`SELECT id FROM prop_properties WHERE id = $1 AND is_active = true`, [propertyId]);
-        if (prop.rows.length === 0) throw Object.assign(new Error('Property not found.'), { status: 404, code: 'PROPERTY_NOT_FOUND' });
-
-        const result = await c.query(
-          `INSERT INTO prop_lease_agreements
-             (owner_id, property_id, tenant_id, unit_id, lease_type, start_date, end_date,
-              monthly_rent, security_deposit, payment_due_day, currency, status,
-              late_fee_type, late_fee_value, late_fee_grace_days, notes)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'ACTIVE',$12,$13,$14,$15)
-           RETURNING *`,
-          [
-            ownerId, propertyId, b.tenant_id, b.unit_id ?? null, b.lease_type, b.start_date, b.end_date ?? null,
-            b.monthly_rent, b.security_deposit, b.payment_due_day, b.currency,
-            b.late_fee_type, b.late_fee_value, b.late_fee_grace_days, b.notes ?? null,
-          ],
-        );
-        // Update property is_rented flag
-        await c.query(`UPDATE prop_properties SET is_rented = true WHERE id = $1`, [propertyId]);
-        // Also flip the specific unit's own is_rented flag — this was previously
-        // only set on the property, so a multi-unit building's occupancy_status
-        // (derived from unit-level is_rented) never reflected new leases at all.
-        if (b.unit_id) {
-          await c.query(`UPDATE prop_units SET is_rented = true WHERE id = $1`, [b.unit_id]);
-          // Deposits taken before this lease existed (lease_id/tenant_id left NULL
-          // at the time — see prop_deposits migration 052) only resolve back to a
-          // tenant once linked. Backfill both now so the deposit surfaces under
-          // the tenant it was actually for.
-          await c.query(
-            `UPDATE prop_deposits SET lease_id = $1, tenant_id = $2
-             WHERE unit_id = $3 AND owner_id = $4 AND lease_id IS NULL`,
-            [result.rows[0].id, b.tenant_id, b.unit_id, ownerId],
-          );
-          // Same backfill for maintenance tickets raised on this unit before the
-          // lease was on file (see migration 054) -- e.g. reported during move-in.
-          await c.query(
-            `UPDATE prop_maintenance_tickets SET tenant_id = $1
-             WHERE unit_id = $2 AND owner_id = $3 AND tenant_id IS NULL`,
-            [b.tenant_id, b.unit_id, ownerId],
-          );
-          // Same backfill for ENTRY handover checklists done on this unit before
-          // the lease was on file (see migration 055).
-          await c.query(
-            `UPDATE prop_handover_checklists SET tenant_id = $1
-             WHERE unit_id = $2 AND owner_id = $3 AND tenant_id IS NULL`,
-            [b.tenant_id, b.unit_id, ownerId],
-          );
-        }
-        return result.rows[0];
-      });
+      // New leases start as DRAFT and don't occupy the unit until the move-in
+      // payment is recorded on the signed lease (lease-lifecycle.ts).
+      const lease = await withOwnerRLS(client, req.rlsCtx, (c) => createLeaseTx(c, ownerId, propertyId, b));
       logger.info({ entity: 'PROPERTIES', action: 'LEASE_CREATED', user_id: ownerId, record_id: lease.id });
-      await auditLog(ownerId, 'Lease', 'CREATE', lease.id, { property_id: propertyId, tenant_id: b.tenant_id });
+      await auditLog(ownerId, 'Lease', 'CREATE', String(lease.id), { property_id: propertyId, tenant_id: b.tenant_id });
       ok(res, lease, 201);
     } finally { client.release(); }
-  } catch (e) { next(e); }
+  } catch (e) { leaseChangeError(res, next, e); }
 });
 
 // ── GET /properties/:propertyId/leases/:leaseId/agreement-pdf ────────────────
@@ -738,14 +695,18 @@ propertiesRouter.post('/:propertyId/leases/:leaseId/upload-signed', leaseUpload.
       await ensureBucket(BUCKET_DOCUMENTS);
       await minioClient.putObject(BUCKET_DOCUMENTS, key, file.buffer, file.size, { 'Content-Type': file.mimetype || 'application/pdf' });
 
-      await withOwnerRLS(client, req.rlsCtx, (c) =>
-        c.query(
+      // A wet-signed scan counts as signed, the same as Documenso (Robert,
+      // 2026-11-25): DRAFT → SIGNED, in the same transaction.
+      const signed = await withOwnerRLS(client, req.rlsCtx, async (c) => {
+        await c.query(
           `UPDATE prop_lease_agreements
            SET signed_pdf_object_key = $1, signature_status = 'SIGNED', agreement_signed_at = NOW()
            WHERE id = $2`,
-          [key, leaseId]));
-      logger.info({ entity: 'PROPERTIES', action: 'LEASE_SIGNED_UPLOADED', user_id: req.rlsCtx.userId, record_id: leaseId });
-      ok(res, { signed_pdf_object_key: key, signature_status: 'SIGNED' }, 200);
+          [key, leaseId]);
+        return markLeaseSignedTx(c, req.rlsCtx.userId, leaseId);
+      });
+      logger.info({ entity: 'PROPERTIES', action: 'LEASE_SIGNED_UPLOADED', user_id: req.rlsCtx.userId, record_id: leaseId, stage: signed.stage });
+      ok(res, { signed_pdf_object_key: key, signature_status: 'SIGNED', stage: signed.stage, schedule_created: signed.schedule_created }, 200);
     } finally { client.release(); }
   } catch (e) { next(e); }
 });
@@ -1017,6 +978,128 @@ propertiesRouter.post('/:propertyId/leases/:leaseId/end', async (req: Request, r
       const result = await withOwnerRLS(client, req.rlsCtx, (c) => endLeaseTx(c, propertyId, leaseId, bodyParsed.data));
       logger.info({ entity: 'PROPERTIES', action: 'LEASE_ENDED', user_id: ownerId, record_id: leaseId, waived_periods: result.waived_periods });
       await auditLog(ownerId, 'Lease', 'END', leaseId, { property_id: propertyId, ...bodyParsed.data, waived_periods: result.waived_periods });
+      ok(res, result);
+    } finally { client.release(); }
+  } catch (e: unknown) { leaseChangeError(res, next, e); }
+});
+
+// ── Move-in payment: GET / POST /properties/:propertyId/leases/:leaseId/move-in ──
+// GET shows what is owed on a signed lease: the deposit still owed and the
+// first month (prorated if the lease starts mid-month). POST (Owner only)
+// records them together and creates the rent months; the lease turns ACTIVE on
+// its start date. The same request again is a replay (no second receipt).
+// See lease-lifecycle.ts.
+
+const PayMethod = z.enum(['BANK_TRANSFER', 'CHEQUE', 'CASH']);
+const MoveInSchema = z.object({
+  first_rent: z.object({
+    paid_amount_ttd:   z.number().positive(),
+    paid_date:         IsoDate,
+    payment_method:    PayMethod,
+    payment_reference: z.string().max(200).optional(),
+    idempotency_key:   z.string().min(1).max(100),
+  }).strict(),
+  deposit: z.object({
+    amount_ttd:        z.number().positive(),
+    received_date:     IsoDate,
+    payment_method:    PayMethod,
+    months_equivalent: z.number().positive().optional(),
+    reference_bank:    z.string().max(100).optional(),
+    reference_number:  z.string().max(100).optional(),
+    held_in_account:   z.string().max(200).optional(),
+    idempotency_key:   z.string().min(1).max(100),
+  }).strict().optional(),
+  allow_deposit_shortfall: z.boolean().optional(),
+}).strict();
+
+propertiesRouter.get('/:propertyId/leases/:leaseId/move-in', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const paramParsed = LeasePathParams.safeParse(req.params);
+    if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
+    const { propertyId, leaseId } = paramParsed.data;
+    const client = await propertiesPool.connect();
+    try {
+      ok(res, await withOwnerRLS(client, req.rlsCtx, (c) => moveInStateTx(c, propertyId, leaseId)));
+    } finally { client.release(); }
+  } catch (e: unknown) { leaseChangeError(res, next, e); }
+});
+
+propertiesRouter.post('/:propertyId/leases/:leaseId/move-in', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (!req.rlsCtx.isOwner) { err(res, 403, 'FORBIDDEN', 'This action requires Owner role.'); return; }
+    const paramParsed = LeasePathParams.safeParse(req.params);
+    if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
+    const bodyParsed = MoveInSchema.safeParse(req.body);
+    if (!bodyParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
+
+    const { propertyId, leaseId } = paramParsed.data;
+    const { userId: ownerId } = req.rlsCtx;
+    const client = await propertiesPool.connect();
+    try {
+      const r = await withOwnerRLS(client, req.rlsCtx, (c) => recordMoveInTx(c, ownerId, propertyId, leaseId, bodyParsed.data));
+      // Receipts only after COMMIT, and only for what this request recorded.
+      if (!r.replayed) sendRentReceipt(r.first_period);
+      if (r.deposit && !r.deposit_replayed && r.deposit_input) {
+        await sendDepositReceipt(ownerId, r.deposit, r.deposit_input, r.deposit_unit_number);
+      }
+      logger.info({ entity: 'PROPERTIES', action: 'LEASE_MOVE_IN', user_id: ownerId, record_id: leaseId,
+        replayed: r.replayed, schedule_created: r.schedule_created, stage: r.lease['status'] });
+      if (!r.replayed) {
+        await auditLog(ownerId, 'Lease', 'MOVE_IN', leaseId, { property_id: propertyId, schedule_created: r.schedule_created,
+          first_rent: bodyParsed.data.first_rent, deposit_recorded: !!r.deposit, deposit_held: r.deposit_held });
+      }
+      ok(res, {
+        lease: r.lease, replayed: r.replayed, schedule_created: r.schedule_created, first_period: r.first_period,
+        deposit: r.deposit, deposit_required: r.deposit_required, deposit_held: r.deposit_held,
+      });
+    } finally { client.release(); }
+  } catch (e: unknown) { leaseChangeError(res, next, e); }
+});
+
+// ── Notice to vacate: POST …/leases/:leaseId/notice and …/notice/withdraw ────
+// Owner only. Notice puts a running lease on NOTICE: the months after the vacate
+// date are waived and the EXIT checklist is drafted. The move-out itself is
+// still recorded with End lease on the day. Withdraw undoes the notice.
+
+const NoticeSchema = z.object({
+  vacate_date: IsoDate,
+  received_on: IsoDate.optional(),
+  note:        z.string().max(500).optional(),
+}).strict();
+
+propertiesRouter.post('/:propertyId/leases/:leaseId/notice', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (!req.rlsCtx.isOwner) { err(res, 403, 'FORBIDDEN', 'This action requires Owner role.'); return; }
+    const paramParsed = LeasePathParams.safeParse(req.params);
+    if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
+    const bodyParsed = NoticeSchema.safeParse(req.body);
+    if (!bodyParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
+
+    const { propertyId, leaseId } = paramParsed.data;
+    const { userId: ownerId } = req.rlsCtx;
+    const client = await propertiesPool.connect();
+    try {
+      const result = await withOwnerRLS(client, req.rlsCtx, (c) => recordNoticeTx(c, propertyId, leaseId, bodyParsed.data));
+      logger.info({ entity: 'PROPERTIES', action: 'LEASE_NOTICE', user_id: ownerId, record_id: leaseId, waived_periods: result.waived_periods });
+      await auditLog(ownerId, 'Lease', 'NOTICE', leaseId, { property_id: propertyId, ...bodyParsed.data, waived_periods: result.waived_periods });
+      ok(res, result);
+    } finally { client.release(); }
+  } catch (e: unknown) { leaseChangeError(res, next, e); }
+});
+
+propertiesRouter.post('/:propertyId/leases/:leaseId/notice/withdraw', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (!req.rlsCtx.isOwner) { err(res, 403, 'FORBIDDEN', 'This action requires Owner role.'); return; }
+    const paramParsed = LeasePathParams.safeParse(req.params);
+    if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
+
+    const { propertyId, leaseId } = paramParsed.data;
+    const { userId: ownerId } = req.rlsCtx;
+    const client = await propertiesPool.connect();
+    try {
+      const result = await withOwnerRLS(client, req.rlsCtx, (c) => withdrawNoticeTx(c, propertyId, leaseId));
+      logger.info({ entity: 'PROPERTIES', action: 'LEASE_NOTICE_WITHDRAWN', user_id: ownerId, record_id: leaseId, restored_periods: result.restored_periods });
+      await auditLog(ownerId, 'Lease', 'NOTICE_WITHDRAWN', leaseId, { property_id: propertyId, restored_periods: result.restored_periods });
       ok(res, result);
     } finally { client.release(); }
   } catch (e: unknown) { leaseChangeError(res, next, e); }

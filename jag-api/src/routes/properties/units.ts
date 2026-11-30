@@ -8,6 +8,8 @@ import { withOwnerRLS } from '../../middleware/rls';
 import { propertiesPool, corePool } from '../../db/index';
 import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
+import { CURRENT_SQL, OCCUPYING_SQL } from '../../lib/lease-stages';
+import { unitStateJoin, unitStateTx, unlistTakenUnitsTx } from '../../lib/unit-status';
 
 export const unitsRouter = Router({ mergeParams: true });
 
@@ -66,7 +68,10 @@ unitsRouter.get('/', async (req: Request, res: Response, next: NextFunction): Pr
                   u.listing_status, u.listing_description, u.rent_amount,
                   u.wasa_included, u.electricity_included, u.internet_included,
                   u.suggested_rent_recommended_ttd, u.booking_slug,
+                  us.unit_status, us.next_tenant, us.available_from, us.advertised, us.available, us.has_lease,
                   la.id         AS lease_id,
+                  la.status     AS lease_status,
+                  la.start_date::text AS lease_start_date,
                   la.monthly_rent,
                   la.currency,
                   pt.first_name AS tenant_first_name,
@@ -75,9 +80,13 @@ unitsRouter.get('/', async (req: Request, res: Response, next: NextFunction): Pr
                   pt.is_company,
                   pt.phone      AS tenant_phone
            FROM   prop_units u
-           LEFT JOIN prop_lease_agreements la
-             ON la.unit_id = u.id AND la.status = 'ACTIVE'
+           LEFT   JOIN LATERAL (
+                    SELECT * FROM prop_lease_agreements l
+                     WHERE l.unit_id = u.id AND l.status IN ${CURRENT_SQL}
+                     ORDER BY (l.status IN ${OCCUPYING_SQL}) DESC, l.start_date DESC
+                     LIMIT 1) la ON true
            LEFT JOIN prop_property_tenants pt ON pt.id = la.tenant_id
+           ${unitStateJoin('u', 'us')}
            WHERE  u.property_id = $1
            ORDER  BY u.floor NULLS LAST, u.unit_number`,
           [parsed.data.propertyId],
@@ -131,6 +140,8 @@ unitsRouter.post('/', async (req: Request, res: Response, next: NextFunction): P
 
 // ── PATCH ─────────────────────────────────────────────────────────────────────
 
+const OCCUPANCY_FOLLOWS_LEASE = 'OCCUPANCY_FOLLOWS_LEASE' as const;
+
 unitsRouter.patch('/:id', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const paramParsed = RecordParam.safeParse(req.params);
@@ -148,6 +159,14 @@ unitsRouter.patch('/:id', async (req: Request, res: Response, next: NextFunction
     const client = await propertiesPool.connect();
     try {
       const unit = await withOwnerRLS(client, req.rlsCtx, async (c) => {
+        if (b.is_rented !== undefined) {
+          // Once a lease is on file, occupancy follows it (refreshOccupancy).
+          // Marking by hand is for a unit with nobody on file, such as a
+          // tenancy that hasn't been entered yet.
+          // (Returned, not thrown: the app's error handler turns every throw into a 500.)
+          const state = await unitStateTx(c, id);
+          if (state?.has_lease) return OCCUPANCY_FOLLOWS_LEASE;
+        }
         const sets: string[] = ['last_modified_at = now()', `last_modified_by = '${ownerId}'`];
         const params: unknown[] = [];
         const push = (v: unknown) => { params.push(v); return `$${params.length}`; };
@@ -168,9 +187,17 @@ unitsRouter.patch('/:id', async (req: Request, res: Response, next: NextFunction
           `UPDATE prop_units SET ${sets.join(', ')} WHERE id = $${idxId} AND property_id = $${idxProp} RETURNING *`,
           params,
         );
+        // Marked occupied: off the booking page and out of the bot's list.
+        if (result.rows[0] && b.is_rented === true && (await unlistTakenUnitsTx(c, id)).length > 0) {
+          return (await c.query(`SELECT * FROM prop_units WHERE id = $1`, [id])).rows[0];
+        }
         return result.rows[0] ?? null;
       });
 
+      if (unit === OCCUPANCY_FOLLOWS_LEASE) {
+        err(res, 409, OCCUPANCY_FOLLOWS_LEASE, 'This unit has a lease on file, so whether it is occupied follows the lease.');
+        return;
+      }
       if (!unit) { err(res, 404, 'UNIT_NOT_FOUND', 'Unit not found.'); return; }
       logger.info({ entity: 'PROPERTIES', action: 'UNIT_UPDATED', user_id: ownerId, record_id: id });
       ok(res, unit);

@@ -11,13 +11,13 @@ import { propertiesPool } from '../../db/index';
 import { ok, err } from '../../lib/response';
 import { logger } from '../../lib/logger';
 import { sendTemplate } from '../../lib/whatsapp';
-import { triggerAutoListing } from './listing';
 import { generateConditionReportPdf, type ConditionSignField, type ConditionItem } from '../../lib/condition-report-pdf';
 import { createSigningSubmission } from '../../lib/documenso';
 import { getPaymentDetails } from '../../lib/payment-config';
 import { getObjectStream, BUCKET_SIGNED_DOCUMENTS } from '../../lib/minio';
 import { checklistLease } from '../../lib/tenant-lookup';
 import PDFDocument from 'pdfkit';
+import { CURRENT_SQL, OCCUPYING_SQL } from '../../lib/lease-stages';
 
 export const handoverRouter = Router();
 
@@ -137,8 +137,13 @@ handoverRouter.post('/', async (req: Request, res: Response, next: NextFunction)
         tenantId = la?.tenant_id ?? null;
       } else {
         const { rows: [la] } = await client.query(
-          `SELECT tenant_id FROM prop_lease_agreements WHERE unit_id = $1 AND status = 'ACTIVE' LIMIT 1`,
-          [body.unit_id],
+          // ENTRY: the tenant moving in (SIGNED) first; EXIT: the one living there.
+          `SELECT tenant_id FROM prop_lease_agreements
+            WHERE unit_id = $1 AND status IN ${CURRENT_SQL}
+            ORDER BY (CASE WHEN $2 = 'ENTRY' THEN status = 'SIGNED' ELSE status IN ${OCCUPYING_SQL} END) DESC,
+                     start_date DESC
+            LIMIT 1`,
+          [body.unit_id, body.type],
         );
         tenantId = la?.tenant_id ?? null;
       }
@@ -197,7 +202,7 @@ handoverRouter.patch('/:id', async (req: Request, res: Response, next: NextFunct
       // Read the pre-update completion state in the same transaction, so the
       // side effects below fire only on the save that actually completes the
       // checklist — not again every time a completed checklist is re-saved
-      // (an EXIT re-save would re-blast jag_adv_new_listing to past enquirers).
+      // (an ENTRY re-save would re-send the welcome pack).
       const { rows: [before] } = await client.query(
         `SELECT completed_at FROM prop_handover_checklists WHERE id = $1 AND owner_id = $2 FOR UPDATE`,
         [id, ownerId],
@@ -214,12 +219,9 @@ handoverRouter.patch('/:id', async (req: Request, res: Response, next: NextFunct
     if (!result) return void res.status(404).json(err('Checklist not found', 'NOT_FOUND'));
     const { row, justCompleted } = result;
 
-    // Auto-list unit when EXIT handover is signed off — fires jag_adv_new_listing to past enquirers
-    if (justCompleted && row.type === 'EXIT') {
-      triggerAutoListing(ownerId, String(row.unit_id)).catch(e =>
-        logger.warn({ entity: 'PROPERTIES', action: 'AUTO_LIST_FAILED', unit_id: row.unit_id, error_message: (e as Error).message }),
-      );
-    }
+    // A completed EXIT checklist no longer lists the unit by itself: it may need
+    // repairs first, and the new-listing WhatsApp to past enquirers can't be
+    // taken back. Robert lists it from Units when it's ready (lib/unit-status.ts).
 
     // JAG_ONB_003 — welcome pack on ENTRY handover completion. The checklist is
     // already saved: a failed lookup or send is logged, never returned as an

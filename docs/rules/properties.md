@@ -36,6 +36,29 @@ rent-receipt version repeated numbers outright, and the others raced. Call it wi
 that stores the number, because the advisory lock lasts until COMMIT. A new numbered document type gets an entry in
 `DOC_TYPES` there.
 
+### Lease stages: go through `lib/lease-stages.ts`, never `status = 'ACTIVE'` (2026-11-25)
+A lease is DRAFT → SIGNED → ACTIVE → NOTICE → EXPIRED | TERMINATED, or HOLDING_OVER past its end date (migration 067).
+A tenant on NOTICE or HOLDING_OVER still lives there, so "occupied" is `OCCUPYING` (ACTIVE, NOTICE, HOLDING_OVER) and
+"current" is `CURRENT` (OCCUPYING plus SIGNED). Before 067 a lease was created ACTIVE, so an unsigned lease counted as
+occupied, and code everywhere tested `status = 'ACTIVE'`.
+- Stage changes go through `lease-lifecycle.ts` and `lease-changes.ts`. A new lease is a DRAFT. Signing, either way, is
+  `markLeaseSignedTx` in the same transaction as the signature record. A new tenancy's rent months are created only by the
+  move-in payment (deposit + first month, Robert 2026-11-25); a renewal's at signing.
+- A query that joins a unit to "its" lease must pick one (LATERAL … ORDER BY occupying first … LIMIT 1). A unit can have
+  a lease on notice and the next tenant's signed lease at the same time.
+- Anything leases need daily goes in `advanceLeaseStages`, which runs inside the rent crons, not in a new cron.
+
+### Unit status: go through `lib/unit-status.ts`, never `listing_status` or `is_rented` alone (2026-11-26)
+A unit's one status (VACANT, LISTED, RESERVED, LET, OCCUPIED, NOTICE) is worked out on read from its leases and its
+listing switch (`unitStateJoin`). `listing_status` is now only Robert's "advertise this unit" switch, and `is_rented`
+only occupancy. Reading either on its own is how a let unit stayed on the booking page and in the WhatsApp bot.
+- Anything that offers a unit (booking page, link preview, bot, schedule link, broadcasts, alerts) filters on
+  `advertised`. Anything that decides whether a unit can take a new tenant uses `available`.
+- When a unit is let, the switch goes off (`unlistTakenUnitsTx`): at signing, on a withdrawn notice, when it is marked
+  occupied by hand, and in the daily lease check. Only Robert's List switches it on: not a lease ending, and not a
+  completed EXIT checklist.
+- Marking occupancy by hand (`PATCH … is_rented`) is only for a unit with no lease on file. With one, it's a 409.
+
 ### Receipts and other hand-built HTML escape every stored value (2026-11-25)
 The rent and deposit receipts are HTML strings opened as a blob in a tab the app itself opened (`api/client.ts` `openHtml`),
 so markup inside a stored value runs with the app's origin. Tenant names come from the public application form, and payment

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { fmtDate } from '../../lib/entities'
 import type { Lease } from '../../types/properties'
+import { isOccupying } from '../../lib/leaseStages'
 
 /**
  * Where is this tenant in the tenancy lifecycle, and what happens next?
@@ -82,7 +83,8 @@ export function deriveLifecycle(
   const viewedDone   = enquiries.filter(e => e['completed_viewing_at'])
   const viewBooked   = enquiries.filter(e => e['latest_viewing_at'])
   const approvedApps = applications.filter(a => String(a['status']) === 'APPROVED')
-  const activeLease  = leases.find(l => l.status === 'ACTIVE') ?? null
+  // The current lease: one the tenant lives under (ACTIVE / NOTICE / HOLDING_OVER), else one signed and moving in.
+  const activeLease  = leases.find(l => isOccupying(l.status)) ?? leases.find(l => l.status === 'SIGNED') ?? null
   const entryHandover = handover.filter(h => String(h['type']) === 'ENTRY')
   const entryDone     = entryHandover.filter(h => h['completed_at'])
 

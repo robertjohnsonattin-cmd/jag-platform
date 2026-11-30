@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { withOwnerRLS } from '../../middleware/rls';
 import { propertiesPool } from '../../db/index';
 import { ok, err } from '../../lib/response';
+import { CURRENT_SQL } from '../../lib/lease-stages';
 
 export const documentExpiryRouter = Router();
 
@@ -34,7 +35,7 @@ documentExpiryRouter.get('/', async (req: Request, res: Response, next: NextFunc
            JOIN   prop_property_tenants t ON t.id = d.tenant_id
            LEFT   JOIN LATERAL (
                     SELECT unit_id FROM prop_lease_agreements
-                    WHERE tenant_id = t.id AND status = 'ACTIVE'
+                    WHERE tenant_id = t.id AND status IN ${CURRENT_SQL}
                     LIMIT 1
                   ) la ON true
            LEFT   JOIN prop_units u ON u.id = la.unit_id

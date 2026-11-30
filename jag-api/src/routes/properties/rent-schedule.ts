@@ -55,6 +55,13 @@ export interface RecordPaymentInput {
   payment_slip_object_key?: string;
 }
 
+/** A rent period row as pg returns it (plus unit_number / property_name from the join). */
+export type RentRow = Record<string, unknown> & {
+  id: string; tenant_phone: string | null; tenant_name: string | null; unit_number: string | null;
+  paid_amount_ttd: string; amount_due_ttd: string; paid_date: unknown; receipt_number: string | null;
+  payment_method: string | null; period_year: number; period_month: number;
+};
+
 /** A payment refused because of the month's state. The route answers 409. */
 export class RentPaymentRejected extends Error {
   readonly status = 409;
@@ -77,85 +84,94 @@ export class RentPaymentRejected extends Error {
 // RentPaymentRejected. A PARTIAL month still takes a new amount, which
 // replaces the old one: there is one payment slot per month until the tenant
 // ledger (leasing audit §4.2), and a per-payment key belongs on that ledger.
+/** The database part of recordRentPayment, inside the caller's transaction (the lease move-in step uses it). Sends nothing. */
+export async function recordRentPaymentTx(
+  client: PoolClient, ownerId: string, scheduleId: string, body: RecordPaymentInput,
+): Promise<{ row: RentRow; replayed: boolean } | null> {
+  // Lock first. A concurrent double tap waits here until this one commits,
+  // then reads the payment it recorded below and is treated as a replay.
+  const { rows: [locked] } = await client.query(
+    `SELECT id FROM prop_rent_schedule WHERE id = $1 AND owner_id = $2 FOR UPDATE`, [scheduleId, ownerId],
+  );
+  if (!locked) return null;
+  const { rows: [existing] } = await client.query(
+    `SELECT rs.*, u.unit_number, p.name AS property_name,
+            (rs.status IN ('PAID','PARTIAL')
+             AND rs.paid_amount_ttd = $2::numeric
+             AND rs.paid_date = $3::date
+             AND rs.payment_method = $4
+             AND COALESCE(rs.payment_reference, '') = $5) AS is_replay
+     FROM prop_rent_schedule rs
+     JOIN prop_units u ON u.id = rs.unit_id
+     LEFT JOIN prop_properties p ON p.id = u.property_id
+     WHERE rs.id = $1`,
+    [scheduleId, body.paid_amount_ttd, body.paid_date, body.payment_method, body.payment_reference ?? ''],
+  );
+  if (existing.is_replay) {
+    delete existing.is_replay;
+    return { row: existing, replayed: true };
+  }
+  if (existing.status === 'WAIVED') {
+    throw new RentPaymentRejected('PERIOD_WAIVED', 'This month was waived, so no payment can be recorded against it.');
+  }
+  if (existing.status === 'PAID') {
+    throw new RentPaymentRejected('ALREADY_PAID',
+      `This month is already recorded as paid (receipt ${existing.receipt_number ?? '—'}). Nothing was changed.`);
+  }
+
+  const isPartial = parseFloat(String(body.paid_amount_ttd)) < parseFloat(String(existing.amount_due_ttd));
+  const newStatus = isPartial ? 'PARTIAL' : 'PAID';
+
+  // Was `RNT-<year>-<COUNT(*) of every rent period>` — no +1 and not unique,
+  // so every payment recorded between two schedule generations got the SAME
+  // receipt number. Now sequential (MAX+1, advisory lock, this transaction).
+  const receiptNumber = await nextDocNumber(client, 'RENT_RECEIPT');
+
+  // Robert confirming a WhatsApp-OCR-flagged period through the plain manual
+  // form (RecordPaymentSchema, no OCR fields) must not lose the OCR audit
+  // trail — default payment_source from whether the row already carries a
+  // slip, and COALESCE the extract fields rather than overwriting with null.
+  const paymentSource = body.payment_source ?? (existing.payment_slip_object_key ? 'WHATSAPP_OCR' : 'MANUAL');
+
+  const { rows } = await client.query(
+    `WITH updated AS (
+       UPDATE prop_rent_schedule
+       SET status = $1, paid_amount_ttd = $2, paid_date = $3, payment_method = $4,
+           payment_reference = $5, account_received = $6, receipt_number = $7,
+           payment_source = $8,
+           ocr_extracted_amount_ttd = COALESCE($9, ocr_extracted_amount_ttd),
+           ocr_extracted_date       = COALESCE($10, ocr_extracted_date),
+           ocr_confidence           = COALESCE($11, ocr_confidence),
+           payment_slip_object_key  = COALESCE($12, payment_slip_object_key),
+           ocr_review_needed = false
+       WHERE id = $13 AND owner_id = $14 RETURNING *
+     )
+     SELECT updated.*, u.unit_number, p.name AS property_name
+     FROM updated
+     JOIN prop_units u ON u.id = updated.unit_id
+     LEFT JOIN prop_properties p ON p.id = u.property_id`,
+    [newStatus, body.paid_amount_ttd, body.paid_date, body.payment_method,
+     body.payment_reference ?? null, body.account_received ?? null, receiptNumber,
+     paymentSource, body.ocr_extracted_amount_ttd ?? null,
+     body.ocr_extracted_date ?? null, body.ocr_confidence ?? null,
+     body.payment_slip_object_key ?? null,
+     scheduleId, ownerId],
+  );
+  return { row: rows[0], replayed: false };
+}
+
 export async function recordRentPayment(
   ownerId: string, scheduleId: string, body: RecordPaymentInput,
 ): Promise<Record<string, unknown> | null> {
-  const result = await withOwnerRLS(propertiesPool, ownerId, async client => {
-    // Lock first. A concurrent double tap waits here until this one commits,
-    // then reads the payment it recorded below and is treated as a replay.
-    const { rows: [locked] } = await client.query(
-      `SELECT id FROM prop_rent_schedule WHERE id = $1 AND owner_id = $2 FOR UPDATE`, [scheduleId, ownerId],
-    );
-    if (!locked) return null;
-    const { rows: [existing] } = await client.query(
-      `SELECT rs.*, u.unit_number, p.name AS property_name,
-              (rs.status IN ('PAID','PARTIAL')
-               AND rs.paid_amount_ttd = $2::numeric
-               AND rs.paid_date = $3::date
-               AND rs.payment_method = $4
-               AND COALESCE(rs.payment_reference, '') = $5) AS is_replay
-       FROM prop_rent_schedule rs
-       JOIN prop_units u ON u.id = rs.unit_id
-       LEFT JOIN prop_properties p ON p.id = u.property_id
-       WHERE rs.id = $1`,
-      [scheduleId, body.paid_amount_ttd, body.paid_date, body.payment_method, body.payment_reference ?? ''],
-    );
-    if (existing.is_replay) {
-      delete existing.is_replay;
-      return { row: existing, replayed: true };
-    }
-    if (existing.status === 'WAIVED') {
-      throw new RentPaymentRejected('PERIOD_WAIVED', 'This month was waived, so no payment can be recorded against it.');
-    }
-    if (existing.status === 'PAID') {
-      throw new RentPaymentRejected('ALREADY_PAID',
-        `This month is already recorded as paid (receipt ${existing.receipt_number ?? '—'}). Nothing was changed.`);
-    }
-
-    const isPartial = parseFloat(String(body.paid_amount_ttd)) < parseFloat(String(existing.amount_due_ttd));
-    const newStatus = isPartial ? 'PARTIAL' : 'PAID';
-
-    // Was `RNT-<year>-<COUNT(*) of every rent period>` — no +1 and not unique,
-    // so every payment recorded between two schedule generations got the SAME
-    // receipt number. Now sequential (MAX+1, advisory lock, this transaction).
-    const receiptNumber = await nextDocNumber(client, 'RENT_RECEIPT');
-
-    // Robert confirming a WhatsApp-OCR-flagged period through the plain manual
-    // form (RecordPaymentSchema, no OCR fields) must not lose the OCR audit
-    // trail — default payment_source from whether the row already carries a
-    // slip, and COALESCE the extract fields rather than overwriting with null.
-    const paymentSource = body.payment_source ?? (existing.payment_slip_object_key ? 'WHATSAPP_OCR' : 'MANUAL');
-
-    const { rows } = await client.query(
-      `WITH updated AS (
-         UPDATE prop_rent_schedule
-         SET status = $1, paid_amount_ttd = $2, paid_date = $3, payment_method = $4,
-             payment_reference = $5, account_received = $6, receipt_number = $7,
-             payment_source = $8,
-             ocr_extracted_amount_ttd = COALESCE($9, ocr_extracted_amount_ttd),
-             ocr_extracted_date       = COALESCE($10, ocr_extracted_date),
-             ocr_confidence           = COALESCE($11, ocr_confidence),
-             payment_slip_object_key  = COALESCE($12, payment_slip_object_key),
-             ocr_review_needed = false
-         WHERE id = $13 AND owner_id = $14 RETURNING *
-       )
-       SELECT updated.*, u.unit_number, p.name AS property_name
-       FROM updated
-       JOIN prop_units u ON u.id = updated.unit_id
-       LEFT JOIN prop_properties p ON p.id = u.property_id`,
-      [newStatus, body.paid_amount_ttd, body.paid_date, body.payment_method,
-       body.payment_reference ?? null, body.account_received ?? null, receiptNumber,
-       paymentSource, body.ocr_extracted_amount_ttd ?? null,
-       body.ocr_extracted_date ?? null, body.ocr_confidence ?? null,
-       body.payment_slip_object_key ?? null,
-       scheduleId, ownerId],
-    );
-    return { row: rows[0], replayed: false };
-  });
+  const result = await withOwnerRLS(propertiesPool, ownerId, client => recordRentPaymentTx(client, ownerId, scheduleId, body));
   if (!result) return null;
-  const { row, replayed } = result;
-  if (replayed) return { ...row, replayed: true };
+  if (result.replayed) return { ...result.row, replayed: true };
+  sendRentReceipt(result.row);
+  return { ...result.row, replayed: false };
+}
 
+/** The tenant's WhatsApp receipt for a recorded payment (full or partial). Call after COMMIT; never throws. */
+export function sendRentReceipt(row: RentRow): void {
   const isPartial = parseFloat(String(row.paid_amount_ttd)) < parseFloat(String(row.amount_due_ttd));
   const balance   = parseFloat(String(row.amount_due_ttd)) - parseFloat(String(row.paid_amount_ttd));
   const penalty   = parseFloat(String(row.amount_due_ttd)) * 0.05;
@@ -193,7 +209,6 @@ export async function recordRentPayment(
       }).catch(e => logger.warn({ entity: 'PROPERTIES', action: 'WA_RECEIPT_FAILED', error_message: (e as Error).message }));
     }
   }
-  return { ...row, replayed: false };
 }
 
 const WaiveSchema = z.object({
@@ -228,13 +243,24 @@ export function calculateProratedPeriod(monthStart: Date, monthEnd: Date, leaseS
   };
 }
 
+/**
+ * A date as local midnight. A 'YYYY-MM-DD' string given to new Date() is UTC
+ * midnight, which is the previous evening in Trinidad, so the day would be off
+ * by one on any machine set to TT time. pg hands DATE columns back as a Date
+ * at local midnight already; those pass through unchanged.
+ */
+function localDate(v: string | Date): Date {
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) return new Date(+v.slice(0, 4), +v.slice(5, 7) - 1, +v.slice(8, 10));
+  return new Date(v);
+}
+
 // Convenience wrapper for just the lease's first calendar-month period —
 // what a move-in payment request needs to quote before a rent schedule exists.
 export function calculateFirstPeriodRent(startDate: string, endDate: string | null | undefined, monthlyRent: number): ProratedPeriod {
-  const start = new Date(startDate);
+  const start = localDate(startDate);
   const monthStart = new Date(start.getFullYear(), start.getMonth(), 1);
   const monthEnd   = new Date(start.getFullYear(), start.getMonth() + 1, 0);
-  const end = endDate ? new Date(endDate) : monthEnd;
+  const end = endDate ? localDate(endDate) : monthEnd;
   return calculateProratedPeriod(monthStart, monthEnd, start, end, monthlyRent);
 }
 
@@ -271,9 +297,12 @@ export async function generateRentScheduleTx(client: PoolClient, ownerId: string
   // so the loop below never ran and the UI said "already fully scheduled".
   // Schedule a rolling 12 months instead (from the later of its start and
   // this month); Generate again tops it up, and ending the lease waives the
-  // periods after the move-out date.
+  // periods after the move-out date. A lease HOLDING_OVER (past its end date
+  // with no notice: a tenancy at will under the lease's HOLDING OVER clause,
+  // every covenant still binding) rolls the same way; the daily lease check
+  // (advanceLeaseStages) tops both up.
   let end: Date;
-  if (lease.end_date) {
+  if (lease.end_date && lease.status !== 'HOLDING_OVER') {
     end = new Date(lease.end_date as string);
   } else {
     const now  = new Date();
@@ -400,11 +429,30 @@ export async function d5ReminderCandidates(client: PoolClient, ownerId: string):
   return rows;
 }
 
+/**
+ * The daily lease check (lease-lifecycle.ts → advanceLeaseStages) rides on the
+ * rent crons, so it needs no cron of its own. A failure is logged and never
+ * stops the rent run. Imported lazily because lease-lifecycle imports this
+ * module, so a static import would be circular.
+ */
+async function runDailyLeaseCheck(ownerId: string): Promise<Record<string, unknown>> {
+  try {
+    const { advanceLeaseStages } = await import('./lease-lifecycle');
+    const r = await withOwnerRLS(propertiesPool, ownerId, c => advanceLeaseStages(c, ownerId));
+    logger.info({ entity: 'LEASES', action: 'DAILY_STAGE_CHECK', user_id: ownerId, ...r });
+    return { ...r };
+  } catch (e) {
+    logger.warn({ entity: 'LEASES', action: 'DAILY_STAGE_CHECK_FAILED', user_id: ownerId, error_message: (e as Error).message });
+    return { error: (e as Error).message };
+  }
+}
+
 // ── Batch: cron sends the D-5 reminder (once per period) ─────────────────────
 rentScheduleRouter.post('/send-reminders', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const ownerId = req.rlsCtx.userId;
     if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
+    const leaseStages = await runDailyLeaseCheck(ownerId);
 
     const sent: string[] = [];
     const rows = await withOwnerRLS(propertiesPool, ownerId, client => d5ReminderCandidates(client, ownerId));
@@ -439,7 +487,7 @@ rentScheduleRouter.post('/send-reminders', async (req: Request, res: Response, n
     }
 
     logger.info({ entity: 'RENT_REMINDERS', action: 'batch_complete', sent: sent.length, user_id: ownerId, severity: 'INFO' });
-    res.json(ok({ sent: sent.length }));
+    res.json(ok({ sent: sent.length, lease_stages: leaseStages }));
   } catch (e) { next(e); }
 });
 
@@ -630,6 +678,7 @@ rentScheduleRouter.post('/queue-arrears-escalation', async (req: Request, res: R
 
     const queued: string[] = [];
     const pay = getPaymentDetails();
+    const leaseStages = await runDailyLeaseCheck(ownerId);
     await withOwnerRLS(propertiesPool, ownerId, client => markLatePeriods(client, ownerId));
 
     for (const [days, approvalType, templateName] of [
@@ -673,7 +722,7 @@ rentScheduleRouter.post('/queue-arrears-escalation', async (req: Request, res: R
       }
     }
 
-    res.json(ok({ queued: queued.length }));
+    res.json(ok({ queued: queued.length, lease_stages: leaseStages }));
   } catch (e) { next(e); }
 });
 

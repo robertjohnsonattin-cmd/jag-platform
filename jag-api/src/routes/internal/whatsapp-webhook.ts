@@ -17,6 +17,8 @@ import { phoneKey } from '../../lib/phone';
 import { findTenantByPhone } from '../../lib/tenant-lookup';
 import { nextDocNumber } from '../../lib/doc-numbers';
 import type { PoolClient } from 'pg';
+import { isOccupying } from '../../lib/lease-stages';
+import { unitStateJoin, ttDateLabel } from '../../lib/unit-status';
 
 export const whatsappWebhookRouter = Router();
 
@@ -280,6 +282,8 @@ async function handlePaymentSlipImage(
 type ListedUnitRow = {
   id: string; booking_slug: string; rent_amount: string | null;
   suggested_rent_recommended_ttd: string | null; address_line1: string | null; city: string | null;
+  /** Set when the tenant is on notice: the day the unit becomes free (lib/unit-status.ts). */
+  available_from: string | null;
 };
 
 // WhatsApp list-row limits: title 24 chars, description 72 chars, id 200 chars.
@@ -291,7 +295,8 @@ function unitRent(u: ListedUnitRow): string { return u.rent_amount ?? u.suggeste
 function availabilityReplyBody(u: ListedUnitRow): string {
   const bookingBase = process.env.PUBLIC_BOOKING_BASE_URL ?? 'https://jagcorporate.com/book';
   const managerPhone = process.env.JAG_MANAGER_PHONE ?? '868-753-2637';
-  return `Good day! Yes, it's available. TTD $${unitRent(u)}/month in ${unitAreaLabel(u)}.\n\n`
+  const when = u.available_from ? `it's available from ${ttDateLabel(u.available_from)}` : `it's available`;
+  return `Good day! Yes, ${when}. TTD $${unitRent(u)}/month in ${unitAreaLabel(u)}.\n\n`
     + `You can book a viewing through the link below, alternatively you can call ${managerPhone} for more information.\n\n`
     + `${bookingBase}/${u.booking_slug}\n\nThanks,\nRobert`;
 }
@@ -365,7 +370,8 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
     // `pt.phone = $1` missed them, so a tenant reporting a leak or sending a
     // payment slip was filed as a NEW_LEAD and could get the sales greeting.
     const tenant = await findTenantByPhone(client, from);
-    const activeLease = tenant?.lease_status === 'ACTIVE' ? tenant : null;
+    // Living there now: ACTIVE, NOTICE or HOLDING_OVER (lib/lease-stages.ts).
+    const activeLease = isOccupying(tenant?.lease_status) ? tenant : null;
 
     // Step 1 — identify sender, get or create enquiry
     const { rows: [existing] } = await client.query(
@@ -439,9 +445,10 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
       const unitId = buttonReply.id.slice('unit_'.length);
       const { rows: [unit] } = await client.query<ListedUnitRow>(
         `SELECT u.id, u.booking_slug, u.rent_amount, u.suggested_rent_recommended_ttd,
-                p.address_line1, p.city
+                p.address_line1, p.city, us.available_from
          FROM prop_units u LEFT JOIN prop_properties p ON p.id = u.property_id
-         WHERE u.id = $1 AND u.listing_status = 'LISTED' AND u.booking_slug IS NOT NULL`,
+         ${unitStateJoin('u', 'us')}
+         WHERE u.id = $1 AND us.advertised`,
         [unitId],
       );
       if (unit) {
@@ -603,9 +610,10 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
         try {
           const { rows: listedUnits } = await client.query<ListedUnitRow>(
             `SELECT u.id, u.booking_slug, u.rent_amount, u.suggested_rent_recommended_ttd,
-                    p.address_line1, p.city
+                    p.address_line1, p.city, us.available_from
              FROM prop_units u LEFT JOIN prop_properties p ON p.id = u.property_id
-             WHERE u.listing_status = 'LISTED' AND u.booking_slug IS NOT NULL
+             ${unitStateJoin('u', 'us')}
+             WHERE us.advertised
              ORDER BY u.listed_at DESC LIMIT 10`,
           );
 
@@ -632,7 +640,7 @@ async function processInboundMessage(msg: Record<string, unknown>): Promise<void
               rows: listedUnits.map(u => ({
                 id: `unit_${u.id}`,
                 title: truncate(unitAreaLabel(u), 24),
-                description: truncate(`TTD $${unitRent(u)}/month`, 72),
+                description: truncate(`TTD $${unitRent(u)}/month${u.available_from ? ` · from ${ttDateLabel(u.available_from)}` : ''}`, 72),
               })),
             });
             await logOutbound(client, { to: from, messageType: 'INTERACTIVE', body: greetingBody, enquiryId, ticketId, result });

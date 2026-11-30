@@ -23,7 +23,7 @@ const ListLeasesQuery = z.object({
   tenant_id:   z.string().uuid().optional(),
   property_id: z.string().uuid().optional(),
   unit_id:     z.string().uuid().optional(),
-  status:      z.enum(['ACTIVE', 'EXPIRED', 'TERMINATED', 'PENDING']).optional(),
+  status:      z.enum(['DRAFT', 'SIGNED', 'ACTIVE', 'NOTICE', 'HOLDING_OVER', 'EXPIRED', 'TERMINATED', 'PENDING']).optional(),
 }).strict();
 
 leasesRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {

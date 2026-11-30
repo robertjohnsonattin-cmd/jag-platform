@@ -12,6 +12,9 @@ import { fmtTTD, fmtDate } from '../../lib/entities'
 import FileUpload from '../ui/FileUpload'
 import ConfirmDeleteModal from '../ui/ConfirmDeleteModal'
 import { EditLeaseModal, EndLeaseModal } from './LeaseEditModals'
+import { MoveInModal, NoticeModal } from './LeaseLifecycleModals'
+import { useLeaseStageLabel, leaseStageClass, isOccupying, isDraft, isEnded } from '../../lib/leaseStages'
+import { unitStatusClass, useUnitStatusLabel, useUnitStatusDetail, useNotListableReason, isOccupied } from '../../lib/unitStatus'
 import { useNavigate } from 'react-router-dom'
 import type { InsurancePolicy } from '../../types/finance'
 import type { Expense } from '../../types/expenses'
@@ -2272,6 +2275,19 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
   const [showAddInspection, setShowAddInspection] = useState(false)
   const [editingLease, setEditingLease] = useState<Lease | null>(null)
   const [endingLease, setEndingLease] = useState<Lease | null>(null)
+  const [movingInLease, setMovingInLease] = useState<Lease | null>(null)
+  const [noticeLease, setNoticeLease] = useState<Lease | null>(null)
+  const stageLabel = useLeaseStageLabel()
+  const unitStatusLabel = useUnitStatusLabel()
+  const unitStatusDetail = useUnitStatusDetail()
+  // After a lease changes stage: the lease rows, occupancy flags, rent months
+  // and deposits can all have changed.
+  const refreshLeaseViews = () => {
+    void qc.invalidateQueries({ queryKey: ['properties'] })
+    void qc.invalidateQueries({ queryKey: ['rent-schedule'] })
+    void qc.invalidateQueries({ queryKey: ['tenant-rent-schedule'] })
+    void qc.invalidateQueries({ queryKey: ['deposits'] })
+  }
   const navigate = useNavigate()
   const [showAddDocument, setShowAddDocument] = useState(false)
   const [showAddUnit, setShowAddUnit] = useState(false)
@@ -2522,7 +2538,7 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                         {l.is_company ? l.company_name : `${l.first_name} ${l.last_name ?? ''}`}
                       </p>
                       <div className="flex items-center gap-2">
-                        <span className={`text-xs px-2 py-0.5 rounded border ${l.status === 'ACTIVE' ? 'border-green-700 text-green-400' : 'border-slate-600 text-slate-500'}`}>{l.status}</span>
+                        <span className={`text-xs px-2 py-0.5 rounded border ${leaseStageClass(l.status)}`}>{stageLabel(l.status)}</span>
                         {l.signature_status && l.signature_status !== 'UNSIGNED' && (
                           <span className={`text-xs px-2 py-0.5 rounded border ${
                             l.signature_status === 'SIGNED' ? 'border-green-700 text-green-400'
@@ -2535,7 +2551,7 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                               : l.signature_status}
                           </span>
                         )}
-                        <button onClick={async () => {
+                        {isDraft(l.status) && <button onClick={async () => {
                             setSendingLeaseId(l.id)
                             try {
                               const result = await propertiesApi.sendLeaseForSigning(property.id, l.id)
@@ -2551,10 +2567,12 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                           className="text-xs px-2 py-0.5 bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white rounded border border-blue-600 transition-colors"
                           title="Send for e-signature">
                           {sendingLeaseId === l.id ? '…' : '✍ Send for Signature'}
-                        </button>
+                        </button>}
                         {/* Rent schedule. Amber when the lease has none: no schedule
-                            means no reminders, no arrears and no dashboard entry. */}
-                        <button onClick={async () => {
+                            means no reminders, no arrears and no dashboard entry.
+                            A new lease's months are created by Record move-in
+                            payment, so this shows only once the lease is billing. */}
+                        {(isOccupying(l.status) || !!l.move_in_paid_at) && <button onClick={async () => {
                             setGeneratingScheduleId(l.id)
                             try {
                               const { generated } = await tenancyApi.generateRentSchedule(l.id)
@@ -2592,7 +2610,7 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                             : schedCount === 0
                               ? `🗓 ${t('propertiesPanel.generateSchedule', 'Generate Rent Schedule')}`
                               : `🗓 ${t('propertiesPanel.schedulePeriods', '{{n}} periods', { n: schedCount })}`}
-                        </button>
+                        </button>}
                         <button onClick={() => void propertiesApi.downloadLeaseAgreement(property.id, l.id).catch(() => alert('Could not download the lease agreement.'))}
                           className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors"
                           title="Download lease agreement">📄 {t('propertiesPanel.downloadAgreement')}</button>
@@ -2611,7 +2629,37 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                           title={t('leaseEdit.hint', 'Correct this lease (an unsigned lease: any term; a signed one: notes)')}>
                           ✏️ {t('leaseEdit.button', 'Edit')}
                         </button>
-                        {(l.status === 'ACTIVE' || l.status === 'PENDING') && (
+                        {l.status === 'SIGNED' && !l.move_in_paid_at && !l.renews_lease_id && (
+                          <button onClick={() => setMovingInLease(l)}
+                            className="text-xs px-2 py-0.5 bg-blue-700 hover:bg-blue-600 text-white rounded border border-blue-600 transition-colors"
+                            title={t('leaseMoveIn.hint', 'Deposit still owed + first month: creates the rent months')}>
+                            💵 {t('leaseMoveIn.button', 'Record move-in payment')}
+                          </button>
+                        )}
+                        {(l.status === 'ACTIVE' || l.status === 'HOLDING_OVER') && (
+                          <button onClick={() => setNoticeLease(l)}
+                            className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-amber-800 text-amber-300 rounded border border-amber-800 transition-colors"
+                            title={t('leaseNotice.hint', 'The tenant has given notice to leave')}>
+                            📨 {t('leaseNotice.button', 'Record notice')}
+                          </button>
+                        )}
+                        {l.status === 'NOTICE' && (
+                          <button onClick={async () => {
+                              if (!confirm(t('leaseNotice.withdrawConfirm', 'Withdraw the notice? The tenant stays, and the cancelled rent months come back.'))) return
+                              try {
+                                const r = await propertiesApi.withdrawNotice(property.id, l.id)
+                                alert(t('leaseNotice.withdrawn', 'Notice withdrawn. {{n}} rent month(s) restored.', { n: r.restored_periods }))
+                                refreshLeaseViews()
+                              } catch (e) {
+                                alert((e as Error).message)
+                              }
+                            }}
+                            className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors"
+                            title={t('leaseNotice.withdrawHint', 'The tenant is staying after all')}>
+                            ↩ {t('leaseNotice.withdraw', 'Withdraw notice')}
+                          </button>
+                        )}
+                        {!isDraft(l.status) && !isEnded(l.status) && (
                           <button onClick={() => setEndingLease(l)}
                             className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-orange-800 text-orange-300 rounded border border-orange-800 transition-colors"
                             title={t('leaseEnd.hint', 'The tenant has moved out — end the lease and keep its history')}>
@@ -2628,6 +2676,15 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                       <span>Due: day {l.payment_due_day}</span>
                       <span>{fmtDate(l.start_date)} → {l.end_date ? fmtDate(l.end_date) : t('propertiesPanel.ongoing')}</span>
                     </div>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {isDraft(l.status) && t('leaseStage.nextDraft', 'Next: send it for signature, or upload the wet-signed scan.')}
+                      {l.status === 'SIGNED' && (l.move_in_paid_at || l.renews_lease_id
+                        ? t('leaseStage.nextSignedPaid', 'Rent set up. Becomes Active on {{date}}.', { date: fmtDate(l.start_date) })
+                        : t('leaseStage.nextSigned', 'Next: record the move-in payment (deposit + first month). That creates the rent months.'))}
+                      {l.status === 'NOTICE' && t('leaseStage.notice', 'Leaving {{date}} (notice received {{received}}). Record the move-out with End lease on the day.',
+                        { date: l.vacate_date ? fmtDate(l.vacate_date) : '—', received: l.notice_received_on ? fmtDate(l.notice_received_on) : '—' })}
+                      {l.status === 'HOLDING_OVER' && t('leaseStage.holdingOver', 'Past its end date: holding over month to month until notice, a renewal or End lease.')}
+                    </p>
                     {(l.email || l.phone) && (
                       <p className="text-xs text-slate-500 mt-1">{l.email ?? ''} {l.phone ? `· ${l.phone}` : ''}</p>
                     )}
@@ -3025,18 +3082,17 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
             ) : (
               <div className="space-y-2">
                 {(units as Unit[]).map((u: Unit) => (
-                  <div key={u.id} className={`p-3 rounded-lg border ${u.is_rented ? 'border-green-800 bg-green-900/10' : 'border-slate-700 bg-slate-700/20'}`}>
+                  <div key={u.id} className={`p-3 rounded-lg border ${isOccupied(u.unit_status) ? 'border-green-800 bg-green-900/10' : 'border-slate-700 bg-slate-700/20'}`}>
                     <div className="flex items-start justify-between">
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <p className="text-sm font-semibold text-slate-100">{t('propertiesPanel.unitLbl')} {u.unit_number}</p>
                           {u.floor != null && <span className="text-xs text-slate-500">Floor {u.floor}</span>}
-                          <span className={`text-xs px-1.5 py-0.5 rounded border ${u.is_rented ? 'border-green-700 text-green-400' : 'border-slate-600 text-slate-500'}`}>
-                            {u.is_rented ? t('propertiesPanel.rented') : t('propertiesPanel.vacant')}
+                          {/* One status from the leases and the listing switch (lib/unitStatus.ts). */}
+                          <span className={`text-xs px-1.5 py-0.5 rounded border ${unitStatusClass(u.unit_status)}`}>
+                            {unitStatusLabel(u.unit_status)}
                           </span>
-                          {u.listing_status === 'LISTED' && (
-                            <span className="text-xs px-1.5 py-0.5 rounded border border-emerald-700 text-emerald-400">Listed</span>
-                          )}
+                          {unitStatusDetail(u) && <span className="text-xs text-slate-500">{unitStatusDetail(u)}</span>}
                         </div>
                         <div className="flex gap-3 text-xs text-slate-400 mt-1">
                           {u.bedrooms != null && <span>{u.bedrooms}BR</span>}
@@ -3056,14 +3112,19 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                           onClick={() => setEditingUnit(u)}
                           className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-400 rounded border border-slate-600 transition-colors"
                         >{t('propertiesPanel.edit')}</button>
-                        <button
-                          onClick={() => propertiesApi.patchUnit(property.id, u.id, { is_rented: !u.is_rented }).then(() =>
-                            void qc.invalidateQueries({ queryKey: ['properties', property.id, 'units'] })
-                          )}
-                          className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-400 rounded border border-slate-600 transition-colors"
-                        >
-                          {u.is_rented ? t('propertiesPanel.markVacant') : t('propertiesPanel.markRented')}
-                        </button>
+                        {/* By hand only while no lease is on file (a tenancy not entered yet).
+                            Once there is one, occupancy follows the lease. */}
+                        {!u.has_lease && (
+                          <button
+                            onClick={() => propertiesApi.patchUnit(property.id, u.id, { is_rented: !u.is_rented })
+                              .catch((e: Error) => alert(e.message))
+                              .finally(() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'units'] }))}
+                            title={t('propertiesPanel.markByHandHint', 'For a tenancy that has no lease on file yet. Once a lease is entered, this follows the lease.')}
+                            className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-400 rounded border border-slate-600 transition-colors"
+                          >
+                            {u.is_rented ? t('propertiesPanel.markVacant') : t('propertiesPanel.markRented')}
+                          </button>
+                        )}
                         <button
                           onClick={() => setManagingListingUnit(u)}
                           className="text-xs px-2 py-0.5 bg-emerald-800 hover:bg-emerald-700 text-emerald-300 rounded border border-emerald-700 transition-colors"
@@ -3282,6 +3343,10 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
           void qc.invalidateQueries({ queryKey: ['rent-schedule'] })
           void qc.invalidateQueries({ queryKey: ['tenant-rent-schedule'] })
         }} />}
+      {movingInLease && <MoveInModal propertyId={property.id} lease={movingInLease} onClose={() => setMovingInLease(null)}
+        onDone={refreshLeaseViews} />}
+      {noticeLease && <NoticeModal propertyId={property.id} lease={noticeLease} onClose={() => setNoticeLease(null)}
+        onDone={refreshLeaseViews} />}
       {endingLease && <EndLeaseModal propertyId={property.id} lease={endingLease} onClose={() => setEndingLease(null)}
         onEnded={() => {
           // Occupancy flags change on the unit and the property, and later
@@ -3416,6 +3481,10 @@ export function ManageListingModal({ unit, propertyId, onClose, onChanged }: {
   unit: Unit; propertyId: string; onClose: () => void; onChanged: () => void
 }) {
   const qc = useQueryClient()
+  const { t } = useTranslation()
+  const unitStatusLabel = useUnitStatusLabel()
+  const unitStatusDetail = useUnitStatusDetail()
+  const notListableReason = useNotListableReason()
   const [desc, setDesc]   = useState(unit.listing_description ?? '')
   const [wasa, setWasa]   = useState(unit.wasa_included ?? false)
   const [elec, setElec]   = useState(unit.electricity_included ?? false)
@@ -3548,7 +3617,11 @@ export function ManageListingModal({ unit, propertyId, onClose, onChanged }: {
   }
 
   const isBusy = listing || unlisting || suggesting || uploading || savingInfo
+  // isListed is the advertising switch; st is what the unit is (lib/unitStatus.ts).
   const isListed = unit.listing_status === 'LISTED'
+  const st = unit.unit_status ?? (isListed ? 'LISTED' : 'VACANT')
+  const blockedWhy = notListableReason(unit)
+  const stDetail = unitStatusDetail(unit)
   const inputCls = 'w-full bg-slate-700 border border-slate-600 rounded px-3 py-1.5 text-sm text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500'
   const utilityOpts: Array<[string, string, boolean, (v: boolean) => void]> = [
     ['wasa', 'WASA', wasa, setWasa],
@@ -3562,8 +3635,8 @@ export function ManageListingModal({ unit, propertyId, onClose, onChanged }: {
         <div className="flex items-center justify-between px-5 pt-5 pb-3 border-b border-slate-700">
           <div>
             <h2 className="text-sm font-semibold text-slate-100">Manage Listing &mdash; Unit {unit.unit_number}</h2>
-            <span className={`text-xs px-2 py-0.5 rounded mt-1 inline-block ${isListed ? 'bg-emerald-900/40 text-emerald-300 border border-emerald-700' : 'bg-slate-700 text-slate-400 border border-slate-600'}`}>
-              {unit.listing_status ?? 'VACANT'}
+            <span className={`text-xs px-2 py-0.5 rounded mt-1 inline-block border ${unitStatusClass(st)}`}>
+              {unitStatusLabel(st)}{stDetail ? ` · ${stDetail}` : ''}
             </span>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-200 text-lg leading-none">&#x2715;</button>
@@ -3572,9 +3645,12 @@ export function ManageListingModal({ unit, propertyId, onClose, onChanged }: {
         <div className="p-5 space-y-5">
           <div className="flex gap-2 flex-wrap">
             {!isListed ? (
-              <button onClick={() => doList()} disabled={isBusy}
+              <button onClick={() => doList()} disabled={isBusy || blockedWhy !== null}
+                title={blockedWhy ?? undefined}
                 className="text-xs px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg disabled:opacity-50 transition-colors">
-                {listing ? 'Listing...' : 'List Unit + Broadcast'}
+                {listing ? 'Listing...' : st === 'NOTICE'
+                  ? t('unitStatus.listEarly', 'List Early + Broadcast')
+                  : 'List Unit + Broadcast'}
               </button>
             ) : (
               <button onClick={() => doUnlist()} disabled={isBusy}
@@ -3587,6 +3663,20 @@ export function ManageListingModal({ unit, propertyId, onClose, onChanged }: {
               {suggesting ? 'Thinking...' : 'AI Suggest Price'}
             </button>
           </div>
+
+          {!isListed && blockedWhy && <p className="text-xs text-amber-300">{blockedWhy}</p>}
+          {!isListed && !blockedWhy && st === 'NOTICE' && (
+            <p className="text-xs text-slate-400">
+              {unit.available_from
+                ? t('unitStatus.listEarlyHint', 'The tenant is on notice. Listing now advertises the unit as available from {{d}}.', { d: fmtDate(unit.available_from) })
+                : t('unitStatus.listEarlyNowHint', 'The tenant is on notice and due out. Listing now advertises the unit as available.')}
+            </p>
+          )}
+          {isListed && unit.advertised === false && (
+            <p className="text-xs text-amber-300">
+              {t('unitStatus.hiddenWhile', 'Switched on, but not shown on the booking page or by the WhatsApp bot while the unit is {{s}}.', { s: unitStatusLabel(st).toLowerCase() })}
+            </p>
+          )}
 
           {bookingUrl && (
             <div>

@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { withOwnerRLS } from '../../middleware/rls';
 import { propertiesPool } from '../../db/index';
 import { BUCKET_PHOTOS, getPresignedGetUrl } from '../../lib/minio';
+import { unitStateJoin } from '../../lib/unit-status';
 
 export const bookPreviewRouter = Router();
 
@@ -67,7 +68,8 @@ bookPreviewRouter.get('/:slug', async (req: Request, res: Response, next: NextFu
         `SELECT u.bedrooms, u.rent_amount, u.listing_description, p.city
          FROM prop_units u
          LEFT JOIN prop_properties p ON p.id = u.property_id
-         WHERE u.booking_slug = $1 AND u.listing_status = 'LISTED'`,
+         ${unitStateJoin('u', 'us')}
+         WHERE u.booking_slug = $1 AND us.advertised`,
         [slug],
       );
       return rows[0] ?? null;

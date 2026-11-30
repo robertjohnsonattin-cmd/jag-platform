@@ -11,6 +11,7 @@
 // (__tests__/leasing-fixes.test.ts), which is what would have caught that.
 
 import type { PoolClient } from 'pg';
+import { OCCUPYING_SQL } from './lease-stages';
 
 /** Tenant display name — company name for a company tenant, else "first last". */
 export const TENANT_NAME_SQL =
@@ -59,7 +60,7 @@ export async function depositRecipient(
        FROM prop_lease_agreements la
        JOIN prop_property_tenants pt ON pt.id = la.tenant_id
       WHERE la.unit_id = $1
-      ORDER BY (la.status = 'ACTIVE') DESC, la.start_date DESC
+      ORDER BY (la.status IN ${OCCUPYING_SQL}) DESC, (la.status = 'SIGNED') DESC, la.start_date DESC
       LIMIT 1`,
     [d.unit_id],
   );
@@ -93,7 +94,7 @@ export async function checklistLease(
        LEFT JOIN prop_properties p ON p.id = la.property_id
       WHERE CASE WHEN $1::uuid IS NOT NULL THEN la.id = $1::uuid
                  ELSE la.unit_id = $3::uuid AND ($2::uuid IS NULL OR la.tenant_id = $2::uuid) END
-      ORDER BY (la.status = 'ACTIVE') DESC, la.start_date DESC
+      ORDER BY (la.status IN ${OCCUPYING_SQL}) DESC, (la.status = 'SIGNED') DESC, la.start_date DESC
       LIMIT 1`,
     [h.lease_id ?? null, h.tenant_id ?? null, h.unit_id],
   );
@@ -133,7 +134,7 @@ export async function findTenantByPhone(client: PoolClient, from: string): Promi
       WHERE $1 IN (right(regexp_replace(COALESCE(pt.phone, ''),        '\\D', '', 'g'), 7),
                    right(regexp_replace(COALESCE(pt.phone2, ''),       '\\D', '', 'g'), 7),
                    right(regexp_replace(COALESCE(pt.whatsapp_alt, ''), '\\D', '', 'g'), 7))
-      ORDER BY (la.status = 'ACTIVE') DESC,
+      ORDER BY (la.status IN ${OCCUPYING_SQL}) DESC, (la.status = 'SIGNED') DESC,
                (regexp_replace(COALESCE(pt.phone, ''), '\\D', '', 'g') = $2) DESC,
                la.start_date DESC
       LIMIT 1`,

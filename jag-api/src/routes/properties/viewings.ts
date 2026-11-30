@@ -16,6 +16,7 @@ import { sendTemplate } from '../../lib/whatsapp';
 import { BUCKET_PHOTOS, getPresignedGetUrl } from '../../lib/minio';
 import { enqueueNotification } from '../../lib/notifications';
 import type { PoolClient } from 'pg';
+import { unitStateJoin } from '../../lib/unit-status';
 
 export const viewingsRouter = Router();
 export const publicBookingRouter = Router();
@@ -413,11 +414,18 @@ publicBookingRouter.get('/:slug', async (req: Request, res: Response, next: Next
     const { slug } = SlugParam.parse(req.params);
 
     const unit = await withOwnerRLS(propertiesPool, PUBLIC_LISTING_OWNER_ID, async client => {
+      // Public route: only what the booking page shows, never the street
+      // address or the unit's own notes. Advertised = listed and free, or on
+      // notice and listed early (lib/unit-status.ts).
       const { rows } = await client.query(
-        `SELECT u.*, p.name AS property_name, p.address_line1, p.city
+        `SELECT u.id, u.unit_number, u.bedrooms, u.bathrooms, u.floor_area_sqft,
+                u.wasa_included, u.electricity_included, u.internet_included,
+                u.listing_description, u.rent_amount, u.suggested_rent_recommended_ttd,
+                p.city, us.available_from
          FROM prop_units u
          LEFT JOIN prop_properties p ON p.id = u.property_id
-         WHERE u.booking_slug = $1 AND u.listing_status = 'LISTED'`,
+         ${unitStateJoin('u', 'us')}
+         WHERE u.booking_slug = $1 AND us.advertised`,
         [slug],
       );
       return rows[0] ?? null;
@@ -442,7 +450,7 @@ publicBookingRouter.get('/:slug', async (req: Request, res: Response, next: Next
       })),
     ).then(arr => arr.filter(p => p.url !== null));
 
-    res.json(ok({ unit, photos }));
+    res.json(ok({ unit: { ...unit, id: undefined }, photos }));
   } catch (e) { next(e); }
 });
 
@@ -456,7 +464,8 @@ publicBookingRouter.post('/:slug', async (req: Request, res: Response, next: Nex
         `SELECT u.*, p.owner_id
          FROM prop_units u
          LEFT JOIN prop_properties p ON p.id = u.property_id
-         WHERE u.booking_slug = $1 AND u.listing_status = 'LISTED'`,
+         ${unitStateJoin('u', 'us')}
+         WHERE u.booking_slug = $1 AND us.advertised`,
         [slug],
       );
       return rows[0] ?? null;
@@ -524,10 +533,12 @@ publicScheduleRouter.get('/:token', async (req: Request, res: Response, next: Ne
     const enquiry = await withOwnerRLS(propertiesPool, PUBLIC_LISTING_OWNER_ID, async client => {
       const { rows } = await client.query(
         `SELECT e.id, e.stage, e.schedule_token_expires_at, e.prospect_name,
-                u.unit_number, p.address_line1, p.city, p.name AS property_name
+                u.unit_number, p.address_line1, p.city, p.name AS property_name,
+                us.available AS unit_available
          FROM prop_enquiries e
          JOIN prop_units u ON u.id = e.unit_id
          LEFT JOIN prop_properties p ON p.id = u.property_id
+         ${unitStateJoin('u', 'us')}
          WHERE e.schedule_token = $1`,
         [token],
       );
@@ -537,6 +548,10 @@ publicScheduleRouter.get('/:token', async (req: Request, res: Response, next: Ne
     const expired = enquiry?.schedule_token_expires_at && new Date(enquiry.schedule_token_expires_at) < new Date();
     if (!enquiry || enquiry.stage !== 'APPROVED' || expired) {
       return void res.status(404).json(err('This scheduling link is invalid or has expired', 'NOT_FOUND'));
+    }
+    // Let, reserved or lived in since the prospect was approved: no viewing.
+    if (!enquiry.unit_available) {
+      return void res.status(409).json(err('Sorry, this unit is no longer available, so viewings for it are closed.', 'UNIT_NOT_AVAILABLE'));
     }
 
     let slots: unknown[] = [];
@@ -555,10 +570,11 @@ publicScheduleRouter.post('/:token', async (req: Request, res: Response, next: N
 
     const enquiry = await withOwnerRLS(propertiesPool, PUBLIC_LISTING_OWNER_ID, async client => {
       const { rows } = await client.query(
-        `SELECT e.*, u.unit_number, p.address_line1, p.city
+        `SELECT e.*, u.unit_number, p.address_line1, p.city, us.available AS unit_available
          FROM prop_enquiries e
          JOIN prop_units u ON u.id = e.unit_id
          LEFT JOIN prop_properties p ON p.id = u.property_id
+         ${unitStateJoin('u', 'us')}
          WHERE e.schedule_token = $1`,
         [token],
       );
@@ -568,6 +584,10 @@ publicScheduleRouter.post('/:token', async (req: Request, res: Response, next: N
     const expired = enquiry?.schedule_token_expires_at && new Date(enquiry.schedule_token_expires_at) < new Date();
     if (!enquiry || enquiry.stage !== 'APPROVED' || expired) {
       return void res.status(404).json(err('This scheduling link is invalid or has expired', 'NOT_FOUND'));
+    }
+    // Let, reserved or lived in since the prospect was approved: no viewing.
+    if (!enquiry.unit_available) {
+      return void res.status(409).json(err('Sorry, this unit is no longer available, so viewings for it are closed.', 'UNIT_NOT_AVAILABLE'));
     }
 
     const ownerId: string = enquiry.owner_id;
