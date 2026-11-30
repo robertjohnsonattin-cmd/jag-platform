@@ -59,14 +59,25 @@ whatsappWebhookRouter.get('/', (req: Request, res: Response) => {
 // Inbound messages
 whatsappWebhookRouter.post('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    // Verify HMAC signature
-    const signature = req.headers['x-hub-signature-256'] as string | undefined;
+    // Verify HMAC signature — mandatory. Meta signs every delivery, so a POST
+    // with no X-Hub-Signature-256 (or no body to check it against) did not
+    // come from Meta. This used to run only when the header was present, so
+    // an unsigned POST was processed as a real inbound message: it created an
+    // enquiry and the bot replied from the business number to whatever number
+    // was in `from` (found 2026-11-26).
+    const signature = req.headers['x-hub-signature-256'];
     const rawBody   = (req as Request & { rawBody?: Buffer }).rawBody;
-    if (signature && rawBody) {
-      if (!verifyWebhookSignature(rawBody, signature)) {
-        logger.warn({ entity: 'WHATSAPP_WEBHOOK', action: 'SIG_INVALID' });
-        return void res.sendStatus(403);
-      }
+    if (typeof signature !== 'string' || !signature || !rawBody || rawBody.length === 0) {
+      logger.warn({
+        entity: 'WHATSAPP_WEBHOOK', action: 'SIG_MISSING',
+        signature_present: typeof signature === 'string' && signature.length > 0,
+        body_bytes: rawBody?.length ?? 0,
+      });
+      return void res.sendStatus(403);
+    }
+    if (!verifyWebhookSignature(rawBody, signature)) {
+      logger.warn({ entity: 'WHATSAPP_WEBHOOK', action: 'SIG_INVALID' });
+      return void res.sendStatus(403);
     }
 
     // Meta expects HTTP 200 immediately
