@@ -46,6 +46,19 @@ Full rationale, benchmark and next steps: **`docs/ux-review-2026-10.md`**. Front
 
 **Naming collisions:** "Quick Expense" ≠ the mobile app's expense form (`jag-mobile/app/expense-form.tsx`) ≠ the full Expenses form. "Today"/"Needs you" ≠ the notification bell (bell = event history; Today = current state, derived on every load). "Rent" quick entry ≠ the Rent tab (narrower by design, see above).
 
+### Paper Inbox — scan now, file later (2026-11-30, NOT deployed)
+
+| Piece | File | Notes |
+|---|---|---|
+| API | `jag-api/src/routes/finance/paper-inbox.ts` (`/finance/paper-inbox`) + `lib/paper-inbox.ts` | `POST /` one scan (multipart `file`, PDF/JPEG/PNG/WebP/HEIC ≤20 MB; `source`, `suggested_entity_id`) → sha256 dedupe (returns `duplicate: true`, no reader call) → `extractReceipt()` → MinIO `jag-receipts` key `owners/<id>/paper-inbox/<sha16>/…` → row NEW. `GET /?status=NEW\|FILED\|ARCHIVED` (+ counts; NEW oldest first). `GET /:id/file` (stream — use `AuthedImg`/`api.objectUrl`). `PATCH /:id` (ARCHIVED / back to NEW / note / entity). `POST /:id/reread`. `POST /:id/link-expense` (sets `fin_expenses.receipt_*` to the same object only if empty, marks FILED; replay-safe). `DELETE /:id` (409 while it is a live expense's receipt). Table `fin_paper_inbox`, jag_family **041**. Posts nothing to the GL. |
+| Reader | `lib/receipt-ocr.ts` | Now also accepts `application/pdf` (Gemini inline). `/expenses/scan-receipt` still image-only via its own multer filter. |
+| Web tab | `jag-web/src/components/finance/PaperInboxPanel.tsx` (Finance → Banking → **Paper Inbox**, `?tab=paper-inbox`; Ctrl+K "scan receipts bills paper") + `api/paperInbox.ts` | Multi-file / drag-drop / phone camera upload, two at a time, images shrunk first; lists To file / Filed / Not expenses; **File** opens Quick Expense pre-filled; "File them one by one" + **Next paper** works the pile in order. |
+| Quick Expense, paper mode | `components/quick/QuickExpenseDialog.tsx` props `paper`, `onNext` | Pre-fills from the stored read; shows the scan instead of camera buttons; after create → `link-expense` (before submit/approve, so a posting failure still leaves the paper filed); no second upload. Without `paper` it behaves exactly as before. |
+| Home | `components/home/TodayPanel.tsx` | "N scanned paper(s) waiting to be filed" in **Needs you**. |
+| PC watcher | `scripts/paper-inbox/` | See `docs/ops-scripts.md` → "Paper Inbox watcher". |
+
+**Naming collisions:** "Paper Inbox" ≠ the WhatsApp **Inbox** (Properties) ≠ Finance → **Documents** (`fin_document_jobs`, loan/investment/insurance statements) ≠ DocVault ≠ the rent-slip OCR. "Archived" here = "not an expense, kept", unrelated to the statement watcher's `Archive\` folder.
+
 ### Bank rules · receipt scan · morning WhatsApp brief (2026-10-21)
 
 | Piece | File | Notes |

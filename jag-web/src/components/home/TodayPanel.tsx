@@ -5,11 +5,12 @@ import { useTranslation } from 'react-i18next'
 import type { LucideIcon } from 'lucide-react'
 import {
   Receipt, Building2, Search, ScanLine, Clock, MessageSquareText, FileClock, ShieldCheck,
-  Wrench, CircleCheck, ChevronRight, Hourglass,
+  Wrench, CircleCheck, ChevronRight, Hourglass, FileStack,
 } from 'lucide-react'
 import keycloak from '../../keycloak'
 import { tenancyApi } from '../../api/tenancy'
 import { expensesApi } from '../../api/expenses'
+import { paperInboxApi } from '../../api/paperInbox'
 import { financeApi } from '../../api/finance'
 import { propertiesApi } from '../../api/properties'
 import { fmtTTD, fmtDate } from '../../lib/entities'
@@ -88,6 +89,11 @@ export default function TodayPanel() {
     queryFn: () => tenancyApi.getMaintenanceTickets({ status: 'OPEN' }),
     staleTime: 60_000,
   })
+  const { data: paperInbox } = useQuery({
+    queryKey: ['paper-inbox', 'NEW', 'count'],
+    queryFn: () => paperInboxApi.list('NEW', 1),
+    staleTime: 60_000,
+  })
 
   const tasks: Task[] = []
 
@@ -137,6 +143,16 @@ export default function TodayPanel() {
       detail: fmtTTD(submitted.reduce((s, e) => s + parseFloat(String(e.amount_ttd ?? 0)), 0)),
       actionLabel: t('today.open', 'Open'),
       onAction: () => navigate('/expenses'),
+    })
+  }
+  const papersToFile = paperInbox?.counts.NEW ?? 0
+  if (papersToFile > 0) {
+    tasks.push({
+      id: 'paper-inbox', icon: FileStack, tone: 'info',
+      title: t('today.papersTitle', '{{count}} scanned paper(s) waiting to be filed', { count: papersToFile }),
+      detail: t('today.papersDetail', 'Already read — each one opens filled in'),
+      actionLabel: t('today.open', 'Open'),
+      onAction: () => navigate('/finance?tab=paper-inbox'),
     })
   }
   if (drafts.length > 0) {

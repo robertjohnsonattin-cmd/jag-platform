@@ -30,9 +30,12 @@ export interface ReceiptExtract {
   confidence: 'HIGH' | 'MEDIUM' | 'LOW';
 }
 
-const SUPPORTED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+// application/pdf: Gemini reads PDFs inline (scanner output, phone "scan document" apps).
+// Used by the Paper Inbox; Quick Expense's /scan-receipt still only accepts images (its
+// own multer filter), so adding PDF here changes nothing for that caller.
+const SUPPORTED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf']);
 
-const PROMPT = `This image is a photo of a purchase receipt, till slip, bill or invoice, most likely from Trinidad & Tobago. Read it and extract:
+const PROMPT = `This is a photo or scan of a purchase receipt, till slip, bill or invoice, most likely from Trinidad & Tobago. If it has several pages, read the first bill on it. Read it and extract:
 - vendor: the business name as printed (short, e.g. "Massy Stores", "Unipet", "T&TEC"). null if unreadable.
 - total: the final amount actually paid (the grand total including VAT/tax and after discounts — NOT a subtotal, NOT the cash tendered, NOT the change). Plain number, no symbols or commas. null if unreadable.
 - currency: ISO code. Assume "TTD" when the receipt shows "$" or "TT$" and nothing indicates another currency.

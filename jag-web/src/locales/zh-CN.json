@@ -250,7 +250,8 @@
       "netWorth": "净资产",
       "fxRates": "汇率",
       "cards": "银行卡",
-      "bankRules": "规则"
+      "bankRules": "规则",
+      "paperInbox": "纸质单据收件箱"
     },
     "accounts": {
       "newAccount": "+ 新增账户",

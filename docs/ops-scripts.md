@@ -63,6 +63,17 @@ everything to 3. **Fixed to `INTERVAL '5 days'`, deployed same day.** No backfil
 needed — the daily cron hadn't yet run against the old code for the newly-relevant window, so the
 very next scheduled run already used the corrected 5-day rule for every tenant, not just Ashante.
 
+### Paper Inbox watcher (`scripts/paper-inbox/`) — added 2026-11-30, run by hand
+Turns the paper pile into filed scans. **Not** the statement watcher (`scripts/stmt-watcher/`, bank statements only) and **not** `doc-import` below (loan/investment/insurance).
+- Build once: `npm install && npm run build` in `scripts/paper-inbox/`. Run: double-click `run-now.bat` (or `node dist/index.js`, `--dry-run` to see what would happen).
+- Config: `inbox-config.json` (copy of `inbox-config.example.json`): `filing_root` (default `C:\JAG Filing`) and `folders[]` — each `{ name, mode: "jag"|"local", path, entity_id? }`. Inbox folders are created on first run.
+  - `"jag"` → each scan is POSTed to `/api/v1/finance/paper-inbox` (one per request), lands in **Finance → Paper Inbox** already read (Gemini), then the local file moves to `Filed\<name>\YYYY\MM\2026-11-14_Massy-Stores_1250.00.jpg`. `entity_id` pre-selects "whose expense". A scan JAG already has → `Filed\<name>\_duplicates\`.
+  - `"local"` → **personal papers; never leave the PC.** Photos: Windows' built-in OCR (`win-ocr.ps1`, rebuilds printed rows from word positions) → Ollama text model picks vendor/total/date → filed the same way + one row in `Filed\<name>\register.csv` (opens in Excel; formula-injection-safe). A total/date the model gives that is not in the OCR text is dropped from the file name and marked LOW. PDFs with a text layer → text model; scanned PDFs and HEIC → filed as `undated_unknown_…` for a manual look. No OCR → `llava` fallback, total never trusted.
+- Credentials: `.env.paper-inbox` (`KC_USERNAME`, `KC_PASSWORD`, `KC_SECRET`, `JAG_API_URL`, `OLLAMA_URL`, `OLLAMA_MODEL_TEXT` default `llama3.2`, `OLLAMA_MODEL_VISION` default `llava`). If absent, falls back to `../stmt-watcher/.env.stmt-watcher` — **but deliberately ignores its `LLM_URL`/`LLM_MODEL`, which point at LM Studio** (found 2026-11-30: LM Studio answers Ollama's `/api/chat` with an error that was being filed as "unread").
+- Failure handling: JAG/Ollama/sign-in unreachable or misconfigured → file **stays in the inbox** (rest of that folder skipped this run). JAG refusing a file (4xx) → `<inbox>\_failed\` + `.error`.
+- Not a scheduled task (unlike stmt-watcher, whose `register-task.ps1` writes `KC_PASSWORD` in plain text into `run-watcher.ps1` — not copied here).
+- Tested 2026-11-30 against a scratch folder with synthetic receipts (production API never contacted): local OCR path read Superpharm / 177.18 / 2026-11-14 correctly, ~13 s per receipt; llava alone had read 17.80 / USD / 2022.
+
 ### Local Extraction Script (`scripts/doc-import/`)
 Path 2 local extraction — reads PDFs from local hard drive, Ollama extracts, posts to API. **File never uploaded to cloud.**
 - Build: `npm install && npm run build` in `scripts/doc-import/` (uses local `npx tsc` — global tsc not required)

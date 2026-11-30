@@ -251,7 +251,8 @@
       "netWorth": "Net Worth",
       "fxRates": "FX Rates",
       "cards": "Cards",
-      "bankRules": "Rules"
+      "bankRules": "Rules",
+      "paperInbox": "Paper Inbox"
     },
     "accounts": {
       "newAccount": "+ New Account",

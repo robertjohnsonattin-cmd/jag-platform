@@ -91,6 +91,7 @@ export const SECTIONS: SectionDef[] = [
   { to: '/finance?tab=bank-statements', key: 'finance.tabs.bankStatements', module: F, keywords: 'upload import pdf' },
   { to: '/finance?tab=cards',           key: 'finance.tabs.cards',          module: F, keywords: 'credit debit visa' },
   { to: '/finance?tab=bank-rules',      key: 'finance.tabs.bankRules',      module: F, keywords: 'bank rules auto categorise categorize' },
+  { to: '/finance?tab=paper-inbox',     key: 'finance.tabs.paperInbox',     module: F, keywords: 'scan receipts bills paper backlog file invoices' },
   { to: '/finance?tab=investments',     key: 'finance.tabs.investments',    module: F },
   { to: '/finance?tab=loans',           key: 'finance.tabs.loans',          module: F, keywords: 'mortgage' },
   { to: '/finance?tab=insurance',       key: 'finance.tabs.insurance',      module: F, keywords: 'policies premiums claims' },

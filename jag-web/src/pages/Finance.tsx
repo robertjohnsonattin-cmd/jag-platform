@@ -13,6 +13,7 @@ import BankStatementsPanel from '../components/finance/BankStatementsPanel'
 import DocumentsPanel from '../components/finance/DocumentsPanel'
 import CardsPanel from '../components/finance/CardsPanel'
 import BankRulesPanel from '../components/finance/BankRulesPanel'
+import PaperInboxPanel from '../components/finance/PaperInboxPanel'
 
 // Tabs grouped into short sections so the nav fits two shallow rows
 // instead of one 11-wide strip — mirrors the fix applied to Properties.
@@ -22,6 +23,7 @@ const GROUPS = [
     key: 'finance.groups.banking',
     tabs: [
       { id: 'accounts',        key: 'finance.tabs.accounts' },
+      { id: 'paper-inbox',     key: 'finance.tabs.paperInbox' },
       { id: 'transactions',    key: 'finance.tabs.transactions' },
       { id: 'bank-statements', key: 'finance.tabs.bankStatements' },
       { id: 'cards',           key: 'finance.tabs.cards' },
@@ -135,6 +137,7 @@ export default function Finance() {
       {tab === 'fx-rates'     && <FxRatesPanel />}
       {tab === 'cards'        && <CardsPanel />}
       {tab === 'bank-rules'   && <BankRulesPanel />}
+      {tab === 'paper-inbox'  && <PaperInboxPanel />}
     </div>
   )
 }

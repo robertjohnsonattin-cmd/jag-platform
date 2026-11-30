@@ -284,9 +284,11 @@ Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELO
   - **Landlord Business Surcharge Q4 is due 31 Dec 2026.**
   - Detail: `docs/leasing-audit-2026-11.md`
 
+- **Paper Inbox (scan now, file later) — built and tested 2026-11-30, NOT deployed, NOT committed.** Migration jag_family **041** must be applied before the API deploy. Detail + deploy order: `docs/CHANGELOG.md`; routes: `docs/route-map.md` → "Paper Inbox"; PC watcher: `docs/ops-scripts.md`.
+
 - **WebAuthn device registration (Brian, Wife)** — PENDING; each needs an in-person browser session at `https://auth.jagcorporate.com/realms/jag/account`; no fingerprint reader required — Windows Hello PIN works on any Windows 10/11 machine
 
-- **Ollama vision** — `DRY_RUN=false` ✓; text-PDF extraction working; scanned PDFs use vision model. **Use `llava` not `llama3.2-vision`** — mllama architecture not supported by Ollama 0.30.8 on this machine (error: unknown model architecture 'mllama'). `.env.ollama-batch` already set to `OLLAMA_MODEL_VISION=llava`. Run `ollama pull llava` (~4.7GB) to enable scanned-PDF extraction. Until then, scanned docs land in REVIEW with nulls — fill manually in Finance → Documents.
+- **Ollama vision** — `DRY_RUN=false` ✓; text-PDF extraction working; scanned PDFs use vision model. **Use `llava` not `llama3.2-vision`** — mllama architecture not supported by Ollama 0.30.8 on this machine (error: unknown model architecture 'mllama'). `.env.ollama-batch` already set to `OLLAMA_MODEL_VISION=llava`. **`llava` is already installed (verified 2026-11-30 via `/api/tags`)** — if scanned PDFs still land with nulls, check the batch's `OLLAMA_URL` rather than pulling again. Until then, scanned docs land in REVIEW with nulls — fill manually in Finance → Documents.
 
 - **JAG Plantations / JAG Trading** — future phases; placeholder pages exist in frontend
 

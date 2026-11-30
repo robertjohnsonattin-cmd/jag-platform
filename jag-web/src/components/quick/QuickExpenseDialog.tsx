@@ -3,8 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { Link } from 'react-router-dom'
-import { CircleCheck, ChevronDown, TriangleAlert, Camera, ImageUp, Loader2, X, ScanLine } from 'lucide-react'
+import { CircleCheck, ChevronDown, TriangleAlert, Camera, ImageUp, Loader2, X, ScanLine, FileText, ExternalLink } from 'lucide-react'
 import { expensesApi, type ReceiptScan } from '../../api/expenses'
+import { paperInboxApi, paperFilePath, canThumb, openPaper, type PaperItem } from '../../api/paperInbox'
+import AuthedImg from '../AuthedImg'
 import { compressImage, fmtBytes } from '../../lib/imageCompress'
 import { financeApi } from '../../api/finance'
 import { glApi } from '../../api/gl'
@@ -81,7 +83,16 @@ interface Receipt {
 // Types the receipt-attach endpoint accepts (multer filter in expenses.ts).
 const ATTACHABLE = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
-export default function QuickExpenseDialog({ onClose }: { onClose: () => void }) {
+// Opened from Finance → Paper Inbox, `paper` is a scan that was already stored and
+// read at upload time: the form starts filled in from that read, the scan itself is
+// shown instead of the camera buttons, and on save the paper is linked to the new
+// expense (its scan becomes the receipt — no second upload). `onNext` turns the
+// "Add another" button into "Next paper" so a backlog can be worked through in a row.
+export default function QuickExpenseDialog({ onClose, paper, onNext }: {
+  onClose: () => void
+  paper?: PaperItem
+  onNext?: () => void
+}) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const amountRef = useRef<HTMLInputElement>(null)
@@ -92,15 +103,23 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
     return { today: localISODate(now), yesterday: localISODate(y) }
   })
 
-  const [amount, setAmount] = useState('')
-  const [currency, setCurrency] = useState('TTD')
-  const [description, setDescription] = useState('')
-  const [category, setCategory] = useState<string>(() => getPref('quick.expense.category', 'GROCERIES'))
-  const [entityId, setEntityId] = useState<string>(() => getPref('quick.expense.entity', ENTITY_OPTIONS[0].id))
-  const [method, setMethod] = useState<PayMethod>(() => getPref<PayMethod>('quick.expense.method', 'CASH'))
-  const [date, setDate] = useState(today)
-  const [payee, setPayee] = useState('')
-  const [notes, setNotes] = useState('')
+  const [amount, setAmount] = useState(() => (paper?.total != null ? String(paper.total) : ''))
+  const [currency, setCurrency] = useState(() => paper?.currency ?? 'TTD')
+  const [description, setDescription] = useState(() => (paper ? [paper.vendor, paper.summary].filter(Boolean).join(' — ') : ''))
+  const [category, setCategory] = useState<string>(() =>
+    paper?.category && paper.category !== 'UNCLASSIFIED' && (COMMON_CATEGORIES as readonly string[]).includes(paper.category)
+      ? paper.category
+      : getPref('quick.expense.category', 'GROCERIES'))
+  const [entityId, setEntityId] = useState<string>(() => paper?.suggested_entity_id ?? getPref('quick.expense.entity', ENTITY_OPTIONS[0].id))
+  const [method, setMethod] = useState<PayMethod>(() => {
+    const last = getPref<PayMethod>('quick.expense.method', 'CASH')
+    if (paper?.payment_hint === 'CASH') return 'CASH'
+    if (paper?.payment_hint === 'CARD') return last === 'CREDIT_CARD' || last === 'DEBIT_CARD' ? last : 'CREDIT_CARD'
+    return last
+  })
+  const [date, setDate] = useState(() => (paper?.doc_date && paper.doc_date <= today ? paper.doc_date : today))
+  const [payee, setPayee] = useState(() => paper?.vendor ?? '')
+  const [notes, setNotes] = useState(() => (paper?.fuel_litres ? `${paper.fuel_litres} L` : ''))
   const [vehicleId, setVehicleId] = useState('')
   const [showMore, setShowMore] = useState(false)
   const [showAllCats, setShowAllCats] = useState(false)
@@ -113,7 +132,7 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
   const [savedSummary, setSavedSummary] = useState<string>('')
   // Survives a partial failure (created but approve failed) so "try again"
   // resumes instead of creating a duplicate.
-  const progress = useRef<{ key: string; expenseId?: string; submitted?: boolean; receiptDone?: boolean }>({ key: crypto.randomUUID() })
+  const progress = useRef<{ key: string; expenseId?: string; submitted?: boolean; receiptDone?: boolean; paperLinked?: boolean }>({ key: crypto.randomUUID() })
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [receiptNote, setReceiptNote] = useState<string | null>(null)
   const cameraRef = useRef<HTMLInputElement>(null)
@@ -245,9 +264,16 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
         })
         p.expenseId = created.id
       }
+      let receiptMsg = ''
+      // From the Paper Inbox: link before posting, so even if posting fails below the
+      // paper is already off the "to file" list and attached to its expense.
+      if (paper && !p.paperLinked) {
+        await paperInboxApi.linkExpense(paper.id, p.expenseId)
+        p.paperLinked = true
+        receiptMsg = t('paperInbox.attached', 'The scan is attached as the receipt.')
+      }
       // Attach the shrunk receipt photo (MinIO). Non-fatal — the expense stands
       // without it; the summary says so.
-      let receiptMsg = ''
       if (receipt && !p.receiptDone) {
         if (ATTACHABLE.has(receipt.blob.type)) {
           try {
@@ -282,6 +308,7 @@ export default function QuickExpenseDialog({ onClose }: { onClose: () => void })
       qc.invalidateQueries({ queryKey: ['expenses'] })
       qc.invalidateQueries({ queryKey: ['finance'] })
       qc.invalidateQueries({ queryKey: ['gl'] })
+      if (paper) qc.invalidateQueries({ queryKey: ['paper-inbox'] })
       setSavedSummary(`${fmtTTD(amountTtd)} · ${description.trim()} · ${entityName(entityId)}${receiptMsg ? `
 ${receiptMsg}` : ''}`)
       setStage('done')
@@ -296,7 +323,7 @@ ${receiptMsg}` : ''}`)
 
   if (stage === 'done') {
     return (
-      <Sheet title={t('quick.expense.title', 'New expense')} onClose={onClose}>
+      <Sheet title={paper ? t('paperInbox.fileTitle', 'File this paper') : t('quick.expense.title', 'New expense')} onClose={onClose}>
         <div className="py-6 text-center">
           <CircleCheck className="w-12 h-12 text-emerald-400 mx-auto mb-3" />
           <p className="text-slate-100 font-medium">
@@ -304,9 +331,15 @@ ${receiptMsg}` : ''}`)
           </p>
           <p className="text-sm text-slate-400 mt-1 whitespace-pre-line">{savedSummary}</p>
           <div className="flex gap-3 justify-center mt-6">
-            <button onClick={resetForNext} className="px-4 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-400 text-slate-950 text-sm font-semibold">
-              {t('quick.addAnother', 'Add another')}
-            </button>
+            {onNext ? (
+              <button onClick={onNext} autoFocus className="px-4 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-400 text-slate-950 text-sm font-semibold">
+                {t('paperInbox.nextPaper', 'Next paper')}
+              </button>
+            ) : !paper && (
+              <button onClick={resetForNext} className="px-4 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-400 text-slate-950 text-sm font-semibold">
+                {t('quick.addAnother', 'Add another')}
+              </button>
+            )}
             <button onClick={onClose} className="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-100 text-sm">
               {t('quick.done', 'Done')}
             </button>
@@ -318,8 +351,8 @@ ${receiptMsg}` : ''}`)
 
   return (
     <Sheet
-      title={t('quick.expense.title', 'New expense')}
-      subtitle={t('quick.expense.subtitle', 'Amount, what it was, done.')}
+      title={paper ? t('paperInbox.fileTitle', 'File this paper') : t('quick.expense.title', 'New expense')}
+      subtitle={paper ? t('paperInbox.fileSubtitle', 'Filled in from the scan — check it and save.') : t('quick.expense.subtitle', 'Amount, what it was, done.')}
       onClose={onClose}
       footer={
         <div className="flex items-center gap-3">
@@ -344,7 +377,9 @@ ${receiptMsg}` : ''}`)
           onChange={e => { void onPhoto(e.target.files?.[0]); e.target.value = '' }} />
         <input ref={galleryRef} type="file" accept="image/*" className="hidden"
           onChange={e => { void onPhoto(e.target.files?.[0]); e.target.value = '' }} />
-        {!receipt ? (
+        {paper ? (
+          <PaperPreview paper={paper} />
+        ) : !receipt ? (
           <div className="grid grid-cols-2 gap-2">
             <button type="button" onClick={() => cameraRef.current?.click()}
               className="flex items-center justify-center gap-2 rounded-xl border border-gold-500/40 bg-gold-500/10 hover:bg-gold-500/20 text-gold-200 text-sm font-medium py-3 min-h-[48px]">
@@ -546,5 +581,35 @@ ${receiptMsg}` : ''}`)
         {error && <p className="text-sm text-red-400">{error}</p>}
       </div>
     </Sheet>
+  )
+}
+
+// The stored scan, in place of the camera buttons when filing from the Paper Inbox.
+function PaperPreview({ paper }: { paper: PaperItem }) {
+  const { t } = useTranslation()
+  const status = paper.read_status === 'READ'
+    ? <p className="flex items-center gap-1.5 text-sm text-emerald-300"><ScanLine className="w-4 h-4" />{t('quick.receipt.filled', 'Filled in from the receipt — check and save')}</p>
+    : paper.read_status === 'UNCLEAR'
+      ? <p className="flex items-center gap-1.5 text-sm text-amber-300"><TriangleAlert className="w-4 h-4" />{t('quick.receipt.unclear', 'Couldn’t read it clearly — fill in what’s missing')}</p>
+      : <p className="flex items-center gap-1.5 text-sm text-amber-300"><TriangleAlert className="w-4 h-4" />{t('paperInbox.notRead', 'Not read yet — fill it in from the scan')}</p>
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-900/40 p-2.5">
+      <button type="button" onClick={() => void openPaper(paper.id)} className="shrink-0" aria-label={t('paperInbox.view', 'View scan')}>
+        {canThumb(paper.mime_type)
+          ? <AuthedImg path={paperFilePath(paper.id)} className="w-12 h-16 object-cover rounded-md bg-slate-700" />
+          : <span className="w-12 h-16 rounded-md bg-slate-700 flex items-center justify-center"><FileText className="w-6 h-6 text-slate-300" /></span>}
+      </button>
+      <div className="min-w-0 flex-1">
+        {status}
+        {paper.confidence === 'MEDIUM' && (
+          <p className="text-xs text-amber-300/90 mt-0.5">{t('quick.receipt.checkMedium', 'Part of it was hard to read — check the amount and date.')}</p>
+        )}
+        <p className="text-[11px] text-slate-500 mt-0.5 truncate">{paper.original_filename}</p>
+      </div>
+      <button type="button" onClick={() => void openPaper(paper.id)}
+        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700" aria-label={t('paperInbox.view', 'View scan')}>
+        <ExternalLink className="w-4 h-4" />
+      </button>
+    </div>
   )
 }

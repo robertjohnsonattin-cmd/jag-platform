@@ -13,6 +13,13 @@ Newest entries are roughly at the top, matching the original ordering.
 
 ---
 
+- **Paper Inbox — built and tested 2026-11-30, NOT deployed, NOT committed.**
+  - **Why:** Robert's desk holds hundreds of paper bills/receipts. The only way in was Quick Expense — one receipt per dialog, posting on the spot — so the backlog never moved. The fix splits capture from filing.
+  - **What:** jag_family migration `041_paper_inbox.sql` (`fin_paper_inbox`); API `routes/finance/paper-inbox.ts`; Finance → Paper Inbox tab; Quick Expense "paper mode" with **Next paper**; Needs-you item; PC watcher `scripts/paper-inbox/` (business folders → JAG queue; personal folders → Windows OCR + local Ollama, never uploaded, filed into `Filed\<name>\YYYY\MM\` with a `register.csv`). Detail: `docs/route-map.md` → "Paper Inbox", `docs/ops-scripts.md` → "Paper Inbox watcher".
+  - **Tests:** `jag-api/src/__tests__/paper-inbox.test.ts` — 12 unit tests pass; 5 RLS/uniqueness integration tests are written but skipped (no non-production `DATABASE_URL_FAMILY`). API `tsc --noEmit` clean; web `tsc` clean, new files lint-clean, `npm run build` OK. UI exercised in a scratch Vite harness with an in-memory fake API (file → pre-fill → save → link → Next paper; drag-drop upload with duplicate; re-read; phone width). **Never run against the real API/DB.**
+  - **Found along the way:** (1) `llava` IS installed on the workstation (CLAUDE.md said to pull it). Alone it misread a test receipt's total by 10× and the year; Windows OCR + `llama3.2` read it exactly — so the watcher uses OCR first. (2) `.env.stmt-watcher`'s `LLM_URL` points at LM Studio, not Ollama. (3) Pre-existing lint error `react-hooks/set-state-in-effect` at `jag-web/src/pages/Finance.tsx:77` (not touched).
+  - **Deploy order:** apply 041 to jag_family (as `jag_app` or `postgres` + register in `__migrations`) → API (`npm run build:prod`, ship `dist/`; no new npm packages) → web build. Then on the PC: `npm install && npm run build` in `scripts/paper-inbox/`, copy `inbox-config.example.json` → `inbox-config.json`.
+
 - **One unit status (leasing audit §4.3, Phase B) — built and tested 2026-11-26, NOT deployed, NOT committed.**
   **Deploy with Phase A** (it needs migration 067). Phase B has no migration of its own: the status is worked out when it is read.
   - **The problem:** two flags were set separately, `is_rented` (occupancy) and `listing_status` (advertising), and nothing switched the listing off when a unit was let. The occupied production unit is still LISTED, so the booking page and the WhatsApp bot still offer it.
