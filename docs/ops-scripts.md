@@ -73,9 +73,8 @@ password asked at run time).
 **Retired 2026-11-30** — `scripts/ollama-batch/` (nightly 02:00 batch + "Process now" listener, tasks
 `JAG-Ollama-Batch` and `JAG - Batch Listener`), `scripts/stmt-watcher/`, `scripts/doc-import/`, `scripts/paper-inbox/`.
 Full copies (with their `.env` files) in `C:\JAG\_ARCHIVE\retired-code-2026-11-30\JAG-Holdings-full-snapshot.tgz`, plus
-the exported task XML. `JAG - Batch Listener` could not be unregistered without admin rights; it now points at a
-deleted launcher and does nothing. Remove it from an admin PowerShell:
-`Unregister-ScheduledTask -TaskName 'JAG - Batch Listener' -Confirm:$false`.
+the exported task XML. `JAG - Batch Listener` needed admin rights to unregister; it was gone by 2026-12-10 (not registered, no task file in
+`C:\Windows\System32\Tasks`).
 
 **VM cron to remove at deploy:** `cleanup-stale-statements.sh` deletes PENDING `fin_bank_statement_jobs` older than
 7 days **and their uploaded files**. Nothing creates PENDING jobs any more, so it has nothing left to do, and it is the
