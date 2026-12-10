@@ -10,7 +10,7 @@
 # All of this lives on the same Oracle instance, so a total instance loss
 # takes it all out together. This script gives a third copy, off-instance
 # entirely, on the local workstation -- then mirrors that local copy out to
-# OneDrive (cloud-synced) and the E: drive (separate physical disk), so a
+# the E: drive (separate physical disk; OneDrive mirror removed 2026-12-09), so a
 # single laptop-disk failure doesn't take out the off-instance copy too.
 # Run daily via Windows Task Scheduler after all three VM backups have had
 # time to complete.
@@ -47,13 +47,12 @@ $SshArgs = @(
 )
 
 # Mirror targets -- copied to after the local pull completes. Each is
-# checked for availability at run time (OneDrive may not be signed in yet
-# on a fresh boot; E: may be unplugged) so a missing one just logs a
+# checked for availability at run time (E: may be unplugged) so a missing one just logs a
 # warning instead of failing the whole run -- the local pull is the copy
 # that matters most and must not be blocked by a missing mirror.
 $Mirrors = @(
-    @{ Name = "OneDrive"; Root = "$env:USERPROFILE\OneDrive\JAG-DB-Backups"; RequireParent = "$env:USERPROFILE\OneDrive" },
-    @{ Name = "E-Drive";  Root = "E:\JAG-DB-Backups";                        RequireParent = "E:\" }
+    # OneDrive mirror removed 2026-12-09 -- free 5 GB tier, backups are ~4.7 GB; user did not want backups in cloud storage.
+    @{ Name = "E-Drive"; Root = "E:\JAG-DB-Backups";                        RequireParent = "E:\" }
 )
 
 function Log($msg) {
@@ -161,7 +160,7 @@ if ($pulled -eq 0) {
 # files + the Keycloak realm export). Kept in a non-date-named subfolder so
 # the retention prune below (which only matches yyyy-MM-dd dirs) never
 # touches it -- keys don't rotate daily, so there's nothing to prune, just
-# overwrite in place each run. Rides along on the existing OneDrive/E:
+# overwrite in place each run. Rides along on the existing E:
 # mirror pass below since it lives under $LocalRoot.
 $SshKeyBackupDir = Join-Path $LocalRoot "ssh-keys"
 $SshKeyFiles = Get-ChildItem -Path "$env:USERPROFILE\.ssh" -Filter "jag_oracle*" -ErrorAction SilentlyContinue
@@ -190,15 +189,26 @@ Get-ChildItem -Path $LocalRoot -Directory -ErrorAction SilentlyContinue | ForEac
 }
 
 
-# Mirror the pruned local tree out to OneDrive + E: drive. /MIR keeps each
+# Mirror the pruned local tree out to the E: drive. /MIR keeps each
 # mirror an exact copy of $LocalRoot, including deletions from the
 # retention prune above, so old backups don't pile up forever on the
 # mirrors either. robocopy exit codes 0-7 are all "success" (8+ is a real
 # failure) -- see https://learn.microsoft.com/windows-server/administration/windows-commands/robocopy
 # exit code table.
+$mirrorFailed = $false
 foreach ($mirror in $Mirrors) {
+    # E: has been found missing/asleep at 7 AM (stale 2026-11-15 -> 2026-12-09
+    # unnoticed). Retry for ~5 min before giving up, and on failure log an ERROR
+    # and exit non-zero so Task Scheduler's Last Run Result shows it.
+    $tries = 0
+    while (-not (Test-Path $mirror.RequireParent) -and $tries -lt 10) {
+        $tries++
+        Log "mirror target '$($mirror.Name)' not available yet (missing $($mirror.RequireParent)) - retry $tries/10 in 30s"
+        Start-Sleep -Seconds 30
+    }
     if (-not (Test-Path $mirror.RequireParent)) {
-        Log "WARNING: mirror target '$($mirror.Name)' unavailable (missing $($mirror.RequireParent)) - skipped this run"
+        Log "ERROR: mirror target '$($mirror.Name)' still unavailable after retries (missing $($mirror.RequireParent)) - mirror is STALE until it is reconnected"
+        $mirrorFailed = $true
         continue
     }
 
@@ -209,10 +219,12 @@ foreach ($mirror in $Mirrors) {
     Log "Mirroring $LocalRoot to $($mirror.Name) ($($mirror.Root))"
     & robocopy $LocalRoot $mirror.Root /MIR /R:2 /W:5 /NFL /NDL /NP | Out-Null
     if ($LASTEXITCODE -ge 8) {
-        Log "WARNING: robocopy to $($mirror.Name) failed with exit code $LASTEXITCODE"
+        Log "ERROR: robocopy to $($mirror.Name) failed with exit code $LASTEXITCODE"
+        $mirrorFailed = $true
     } else {
         Log "Mirrored to $($mirror.Name) OK (robocopy exit $LASTEXITCODE)"
     }
 }
 
 Log "=== pull-backups done ==="
+if ($mirrorFailed) { exit 1 }
