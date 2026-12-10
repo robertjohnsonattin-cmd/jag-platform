@@ -16,7 +16,7 @@ import QuickExpenseDialog from '../quick/QuickExpenseDialog'
 //
 // The desk backlog problem: Quick Expense is one receipt per dialog and posts on the
 // spot, so a pile of 300 papers never got entered. Here capture and filing are split.
-// Scans arrive (this tab, or the PC folder watcher in scripts/paper-inbox), are read
+// Scans arrive (this tab, or Quick Expense's "Scan receipt"), are read
 // once on upload, and wait as "To file". Filing one opens Quick Expense already filled
 // in; "Next paper" goes straight to the next. Papers that aren't expenses are archived
 // (kept, never posted). Nothing on this tab posts to the books by itself.
@@ -147,7 +147,7 @@ export default function PaperInboxPanel() {
         </div>
         <p className="hidden md:flex items-center gap-1.5 text-xs text-slate-500 mt-3">
           <FolderInput className="w-3.5 h-3.5" />
-          {t('paperInbox.dropHint', 'Or drag files onto this page. On the PC, scans dropped in C:\\JAG Filing\\Inbox\\Business arrive here when you run the Paper Inbox watcher.')}
+          {t('paperInbox.dropHint', 'Or drag files onto this page. Working at the PC? Put papers in C:\\JAG\\_INTAKE instead: they are read and filed there, and personal ones never leave the PC.')}
         </p>
 
         {uploads.length > 0 && (

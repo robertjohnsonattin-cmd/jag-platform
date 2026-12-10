@@ -2,8 +2,10 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { financeApi } from '../../api/finance'
-import { entityName, fmtTTD, fmtDate } from '../../lib/entities'
-import type { IntercompanyChargeType, IntercompanyChargeStatus } from '../../types/finance'
+import { glApi } from '../../api/gl'
+import { entityName, fmtTTD, fmtDate, ttToday } from '../../lib/entities'
+import type { IntercompanyCharge, IntercompanyChargeType, IntercompanyChargeStatus } from '../../types/finance'
+import type { GlAccount, GlAccountType } from '../../types/gl'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -37,7 +39,7 @@ function uuidv4() {
 
 function CreateChargeModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const { t } = useTranslation()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = ttToday()
   const [form, setForm] = useState({
     from_entity_id: ENTITY_OPTIONS[0].id,
     to_entity_id: ENTITY_OPTIONS[1].id,
@@ -113,6 +115,172 @@ function CreateChargeModal({ onClose, onCreated }: { onClose: () => void; onCrea
         </div>
         <div className="flex gap-3 mt-5">
           <button onClick={() => mutate()} disabled={isPending || !valid} className="flex-1 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{isPending ? t('common.saving') : t('intercompany.createDraft')}</button>
+          <button onClick={onClose} className="px-4 py-2 text-slate-400 hover:text-white text-sm transition-colors">{t('common.cancel')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Post / Eliminate ──────────────────────────────────────────────────────────
+// Posting books the charge in both companies' ledgers (one journal entry each);
+// eliminating books a reversing entry in the consolidated books so the charge
+// drops out of the group P&L. Both need the GL accounts to use, which differ
+// per company, so the owner picks them here.
+
+type AccountKind = 'ASSET' | 'REVENUE' | 'EXPENSE' | 'LIABILITY'
+const KIND_TYPES: Record<AccountKind, GlAccountType[]> = {
+  ASSET:     ['ASSET'],
+  REVENUE:   ['REVENUE', 'OTHER_INCOME'],
+  EXPENSE:   ['EXPENSE', 'OTHER_EXPENSE'],
+  LIABILITY: ['LIABILITY'],
+}
+
+function accountsOf(all: GlAccount[], entityId: string, kind: AccountKind) {
+  return all
+    .filter(a => a.owner_entity_id === entityId && a.allow_direct_posting && KIND_TYPES[kind].includes(a.account_type))
+    .sort((a, b) => a.account_code.localeCompare(b.account_code))
+}
+
+// Pre-select an account whose name says "intercompany", else leave it blank.
+function guessAccount(list: GlAccount[]) {
+  return list.find(a => /inter-?company|due (to|from)/i.test(a.account_name))?.id ?? ''
+}
+
+function AccountSelect({ label, entityId, kind, accounts, value, onChange }: {
+  label: string; entityId: string; kind: AccountKind; accounts: GlAccount[]
+  value: string; onChange: (id: string) => void
+}) {
+  const { t } = useTranslation()
+  const list = accountsOf(accounts, entityId, kind)
+  return (
+    <div>
+      <label className="block text-xs text-slate-400 mb-1">{label}</label>
+      {list.length === 0 ? (
+        <p className="text-yellow-400 text-xs">
+          {t('intercompany.noAccount', { entity: entityName(entityId), kind: t(`intercompany.accountKinds.${kind}`) })}
+        </p>
+      ) : (
+        <select value={value} onChange={e => onChange(e.target.value)} className={cls}>
+          <option value="">{t('intercompany.chooseAccount')}</option>
+          {list.map(a => <option key={a.id} value={a.id}>{a.account_code} · {a.account_name}</option>)}
+        </select>
+      )}
+    </div>
+  )
+}
+
+function PostChargeModal({ charge, onClose, onDone }: { charge: IntercompanyCharge; onClose: () => void; onDone: () => void }) {
+  const { t } = useTranslation()
+  // One key per opening of the dialog, so a double-click or retry can't post twice.
+  const [key] = useState(() => uuidv4())
+  const { data: accounts = [], isLoading } = useQuery({
+    queryKey: ['gl', 'accounts', 'active'],
+    queryFn: () => glApi.getAccounts({ is_active: 'true' }),
+  })
+  const [picked, setPicked] = useState<Partial<Record<'fd' | 'fc' | 'td' | 'tc', string>>>({})
+  const guess = {
+    fd: guessAccount(accountsOf(accounts, charge.from_entity_id, 'ASSET')),
+    fc: guessAccount(accountsOf(accounts, charge.from_entity_id, 'REVENUE')),
+    td: guessAccount(accountsOf(accounts, charge.to_entity_id, 'EXPENSE')),
+    tc: guessAccount(accountsOf(accounts, charge.to_entity_id, 'LIABILITY')),
+  }
+  const v = (k: keyof typeof guess) => picked[k] ?? guess[k]
+  const pick = (k: keyof typeof guess) => (id: string) => setPicked(p => ({ ...p, [k]: id }))
+
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: () => financeApi.postCharge(charge.id, {
+      from_gl_debit_account_id: v('fd'), from_gl_credit_account_id: v('fc'),
+      to_gl_debit_account_id: v('td'), to_gl_credit_account_id: v('tc'),
+      idempotency_key: key,
+    }),
+    onSuccess: () => { onDone(); onClose() },
+  })
+  const ready = v('fd') && v('fc') && v('td') && v('tc')
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-lg p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <h2 className="text-lg font-semibold mb-1 text-white">{t('intercompany.postTitle')}</h2>
+        <p className="text-xs text-slate-400 mb-4">
+          {t('intercompany.postIntro', { amount: fmtTTD(charge.amount_ttd), from: entityName(charge.from_entity_id), to: entityName(charge.to_entity_id) })}
+        </p>
+        {isLoading ? <p className="text-slate-400 text-sm">{t('common.loading')}</p> : (
+          <div className="space-y-4">
+            <fieldset className="space-y-2">
+              <legend className="text-xs font-medium text-slate-300 mb-1">{t('intercompany.billingSide', { entity: entityName(charge.from_entity_id) })}</legend>
+              <AccountSelect label={t('intercompany.fromDebit')} entityId={charge.from_entity_id} kind="ASSET" accounts={accounts} value={v('fd')} onChange={pick('fd')} />
+              <AccountSelect label={t('intercompany.fromCredit')} entityId={charge.from_entity_id} kind="REVENUE" accounts={accounts} value={v('fc')} onChange={pick('fc')} />
+            </fieldset>
+            <fieldset className="space-y-2">
+              <legend className="text-xs font-medium text-slate-300 mb-1">{t('intercompany.payingSide', { entity: entityName(charge.to_entity_id) })}</legend>
+              <AccountSelect label={t('intercompany.toDebit')} entityId={charge.to_entity_id} kind="EXPENSE" accounts={accounts} value={v('td')} onChange={pick('td')} />
+              <AccountSelect label={t('intercompany.toCredit')} entityId={charge.to_entity_id} kind="LIABILITY" accounts={accounts} value={v('tc')} onChange={pick('tc')} />
+            </fieldset>
+            {error && <p className="text-red-400 text-xs">{error instanceof Error ? error.message : t('intercompany.actionFailed')}</p>}
+          </div>
+        )}
+        <div className="flex gap-3 mt-5">
+          <button onClick={() => mutate()} disabled={isPending || !ready} className="flex-1 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{isPending ? t('common.saving') : t('intercompany.postBtn')}</button>
+          <button onClick={onClose} className="px-4 py-2 text-slate-400 hover:text-white text-sm transition-colors">{t('common.cancel')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function EliminateChargeModal({ charge, onClose, onDone }: { charge: IntercompanyCharge; onClose: () => void; onDone: () => void }) {
+  const { t } = useTranslation()
+  const [key] = useState(() => uuidv4())
+  const [notes, setNotes] = useState('')
+  const { data: accounts = [], isLoading } = useQuery({
+    queryKey: ['gl', 'accounts', 'active'],
+    queryFn: () => glApi.getAccounts({ is_active: 'true' }),
+  })
+  // Default to the income and expense accounts the charge was posted to.
+  const { data: fromEntry } = useQuery({
+    queryKey: ['gl', 'entry', charge.from_gl_entry_id],
+    queryFn: () => glApi.getEntry(charge.from_gl_entry_id!),
+    enabled: !!charge.from_gl_entry_id,
+  })
+  const { data: toEntry } = useQuery({
+    queryKey: ['gl', 'entry', charge.to_gl_entry_id],
+    queryFn: () => glApi.getEntry(charge.to_gl_entry_id!),
+    enabled: !!charge.to_gl_entry_id,
+  })
+  const postedRevenue = fromEntry?.lines?.find(l => Number(l.credit_ttd) > 0)?.gl_account_id ?? ''
+  const postedExpense = toEntry?.lines?.find(l => Number(l.debit_ttd) > 0)?.gl_account_id ?? ''
+  const [debit, setDebit] = useState<string>()
+  const [credit, setCredit] = useState<string>()
+  const d = debit ?? postedRevenue
+  const c = credit ?? postedExpense
+
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: () => financeApi.eliminateCharge(charge.id, {
+      elim_debit_account_id: d, elim_credit_account_id: c,
+      idempotency_key: key, notes: notes.trim() || undefined,
+    }),
+    onSuccess: () => { onDone(); onClose() },
+  })
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-lg p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <h2 className="text-lg font-semibold mb-1 text-white">{t('intercompany.eliminateTitle')}</h2>
+        <p className="text-xs text-slate-400 mb-4">{t('intercompany.eliminateIntro', { amount: fmtTTD(charge.amount_ttd) })}</p>
+        {isLoading ? <p className="text-slate-400 text-sm">{t('common.loading')}</p> : (
+          <div className="space-y-3">
+            <AccountSelect label={t('intercompany.elimDebit', { entity: entityName(charge.from_entity_id) })} entityId={charge.from_entity_id} kind="REVENUE" accounts={accounts} value={d} onChange={setDebit} />
+            <AccountSelect label={t('intercompany.elimCredit', { entity: entityName(charge.to_entity_id) })} entityId={charge.to_entity_id} kind="EXPENSE" accounts={accounts} value={c} onChange={setCredit} />
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">{t('common.notes')} ({t('common.optional')})</label>
+              <textarea rows={2} value={notes} onChange={e => setNotes(e.target.value)} className={cls} />
+            </div>
+            {error && <p className="text-red-400 text-xs">{error instanceof Error ? error.message : t('intercompany.actionFailed')}</p>}
+          </div>
+        )}
+        <div className="flex gap-3 mt-5">
+          <button onClick={() => mutate()} disabled={isPending || !d || !c} className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{isPending ? t('common.saving') : t('intercompany.eliminateBtn')}</button>
           <button onClick={onClose} className="px-4 py-2 text-slate-400 hover:text-white text-sm transition-colors">{t('common.cancel')}</button>
         </div>
       </div>
@@ -232,6 +400,7 @@ export default function IntercompanyPanel() {
   const [tab, setTab] = useState<'charges' | 'consolidated'>('charges')
   const [showCreate, setShowCreate] = useState(false)
   const [filterStatus, setFilterStatus] = useState<IntercompanyChargeStatus | ''>('')
+  const [acting, setActing] = useState<{ charge: IntercompanyCharge; action: 'post' | 'eliminate' } | null>(null)
   const qc = useQueryClient()
 
   const { data: charges = [], isLoading } = useQuery({
@@ -306,6 +475,7 @@ export default function IntercompanyPanel() {
                     <th className="text-left px-4 py-2">{t('intercompany.colDescription')}</th>
                     <th className="text-right px-4 py-2">{t('intercompany.colAmount')}</th>
                     <th className="text-right px-4 py-2">{t('intercompany.colStatus')}</th>
+                    <th className="px-4 py-2"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-700">
@@ -323,6 +493,14 @@ export default function IntercompanyPanel() {
                       <td className="px-4 py-3 text-right">
                         <span className={`text-xs px-2 py-0.5 rounded-full ${STATUS_STYLES[c.status]}`}>{t(`intercompany.statuses.${c.status}`, c.status)}</span>
                       </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        {c.status === 'DRAFT' && (
+                          <button onClick={() => setActing({ charge: c, action: 'post' })} className="text-xs px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded transition-colors">{t('intercompany.postBtn')}</button>
+                        )}
+                        {c.status === 'POSTED' && (
+                          <button onClick={() => setActing({ charge: c, action: 'eliminate' })} className="text-xs px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-white rounded transition-colors">{t('intercompany.eliminateBtn')}</button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -336,6 +514,8 @@ export default function IntercompanyPanel() {
       {tab === 'consolidated' && <ConsolidatedView />}
 
       {showCreate && <CreateChargeModal onClose={() => setShowCreate(false)} onCreated={refresh} />}
+      {acting?.action === 'post' && <PostChargeModal charge={acting.charge} onClose={() => setActing(null)} onDone={refresh} />}
+      {acting?.action === 'eliminate' && <EliminateChargeModal charge={acting.charge} onClose={() => setActing(null)} onDone={refresh} />}
     </div>
   )
 }

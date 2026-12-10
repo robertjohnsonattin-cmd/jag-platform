@@ -1,6 +1,5 @@
 // GET    /api/v1/finance/loans
 // POST   /api/v1/finance/loans
-// POST   /api/v1/finance/loans/import      — Path 2: direct JSON intake from local script
 // GET    /api/v1/finance/loans/:id
 // PATCH  /api/v1/finance/loans/:id
 // GET    /api/v1/finance/loans/:id/history
@@ -52,44 +51,6 @@ const UpdateLoanSchema = z.object({
   collateral_description: z.string().max(500).optional(),
   notes:                  z.string().max(2000).optional(),
 }).strict().refine(d => Object.keys(d).length > 0, { message: 'At least one field required.' });
-
-// ── POST /loans/import (Path 2 — direct JSON from local script) ───────────────
-
-const ImportLoanSchema = CreateLoanSchema.extend({
-  idempotency_key: z.string().min(1).max(200),
-});
-
-loansRouter.post('/import', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const parsed = ImportLoanSchema.safeParse(req.body);
-    if (!parsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
-    const b = parsed.data;
-    const { ownerId } = req.rlsCtx;
-
-    const client = await familyPool.connect();
-    try {
-      const rec = await withOwnerRLS(client, req.rlsCtx, (c) =>
-        c.query(
-          `INSERT INTO fin_mortgages_loans
-             (owner_id, owner_entity_id, account_id, loan_type, lender_name,
-              original_principal, outstanding_balance, currency, interest_rate,
-              interest_type, monthly_payment, start_date, maturity_date,
-              collateral_description, notes)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-           RETURNING *`,
-          [
-            ownerId, b.owner_entity_id, b.account_id ?? null, b.loan_type, b.lender_name,
-            b.original_principal, b.outstanding_balance, b.currency, b.interest_rate,
-            b.interest_type, b.monthly_payment ?? null, b.start_date, b.maturity_date ?? null,
-            b.collateral_description ?? null, b.notes ?? null,
-          ],
-        ).then(r => r.rows[0]),
-      );
-      logger.info({ entity: 'FINANCE', action: 'LOAN_IMPORTED', user_id: ownerId, record_id: rec.id, source: 'LOCAL_SCRIPT' });
-      ok(res, rec, 201);
-    } finally { client.release(); }
-  } catch (e) { next(e); }
-});
 
 // ── GET /loans ────────────────────────────────────────────────────────────────
 

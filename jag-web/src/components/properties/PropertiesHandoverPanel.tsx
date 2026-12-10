@@ -136,6 +136,21 @@ export default function PropertiesHandoverPanel() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['handover', unitId] }),
   })
 
+  // Completing a checklist is what tells JAG the handover happened: Tenant 360
+  // shows it as done and, for a move-in, the tenant gets the welcome pack on
+  // WhatsApp. Nothing set completed_at before, so the welcome pack never sent.
+  const completeMut = useMutation({
+    mutationFn: (id: string) => tenancyApi.patchHandover(id, { completed_at: new Date().toISOString() }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['handover', unitId] }),
+    onError: () => alert(t('tenancy.completeFailed', 'Could not mark this checklist complete.')),
+  })
+  const markComplete = (cl: Record<string, unknown>) => {
+    const msg = String(cl['type']) === 'ENTRY'
+      ? t('tenancy.confirmCompleteEntry', 'Mark this move-in as done? The tenant will be sent the welcome pack on WhatsApp.')
+      : t('tenancy.confirmCompleteExit', 'Mark this move-out as done?')
+    if (confirm(msg)) completeMut.mutate(String(cl['id']))
+  }
+
   const [signingUrls, setSigningUrls] = useState<{ landlord?: string; tenant?: string } | null>(null)
   const [signingRole, setSigningRole] = useState<'TENANT' | 'LANDLORD'>('TENANT')
 
@@ -224,6 +239,18 @@ export default function PropertiesHandoverPanel() {
                     title="Offline fallback — use only if digital signing isn't possible">
                     {t('tenancy.managerSign', 'Manager Sign (manual)')}
                   </button>
+                )}
+                {!cl['completed_at'] && (Boolean(cl['signed_pdf_object_key']) || (Boolean(cl['tenant_signed']) && Boolean(cl['manager_signed']))) && (
+                  <button onClick={() => markComplete(cl)}
+                    disabled={completeMut.isPending}
+                    className="text-xs bg-green-700 hover:bg-green-600 disabled:opacity-50 text-white px-2 py-0.5 rounded">
+                    ✓ {t('tenancy.markComplete', 'Mark complete')}
+                  </button>
+                )}
+                {Boolean(cl['completed_at']) && (
+                  <span className="text-xs text-green-400">
+                    ✓ {t('tenancy.completedOn', 'Completed {{date}}', { date: new Date(String(cl['completed_at'])).toLocaleDateString('en-TT') })}
+                  </span>
                 )}
                 {Boolean(cl['signed_pdf_object_key']) && (
                   <button onClick={() => tenancyApi.downloadHandoverSignedPdf(String(cl['id']))}

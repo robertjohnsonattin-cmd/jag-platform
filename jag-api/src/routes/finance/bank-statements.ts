@@ -1,37 +1,21 @@
-// POST   /api/v1/finance/bank-statements/upload    — Path 1: upload file, enqueue job
-// POST   /api/v1/finance/bank-statements/import    — Path 2: direct JSON transaction array from local script
-// GET    /api/v1/finance/bank-statements            — list jobs (newest first)
+// POST   /api/v1/finance/bank-statements/import    — transactions read on the PC (C:\JAG\_INTAKE → jag_post.py)
+// GET    /api/v1/finance/bank-statements            — list jobs from the retired web upload (history only)
 // GET    /api/v1/finance/bank-statements/:id        — job detail + status
 // DELETE /api/v1/finance/bank-statements/:id        — delete job record + MinIO object (terminal states only)
+//
+// The web upload (POST /upload) and its nightly Ollama batch were removed 2026-11-30: statements now
+// come in only through the PC drop folder, which reads them locally and posts here via /import.
 
-import path from 'path';
 import { Router, type Request, type Response, type NextFunction } from 'express';
-import multer from 'multer';
 import { z } from 'zod';
 import { withOwnerRLS } from '../../middleware/rls';
 import { familyPool } from '../../db/index';
 import { logger } from '../../lib/logger';
 import { applyBankRules } from '../../lib/bank-rules';
 import { ok, err } from '../../lib/response';
-import { minioClient, ensureBucket, statementObjectKey, BUCKET_STATEMENTS } from '../../lib/minio';
+import { minioClient, BUCKET_STATEMENTS } from '../../lib/minio';
 
 export const bankStatementsRouter = Router();
-
-// Memory storage — buffer held in req.file.buffer, then streamed to MinIO.
-// No local disk dependency inside the container.
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 },  // 20 MB
-  fileFilter: (_req, file, cb) => {
-    const allowed = ['.pdf', '.csv', '.txt'];
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (allowed.includes(ext)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Only PDF, CSV, and TXT files are accepted.'));
-    }
-  },
-});
 
 const UUIDParam = z.object({ id: z.string().uuid() });
 
@@ -42,12 +26,7 @@ const JobQuerySchema = z.object({
   offset:     z.coerce.number().int().min(0).default(0),
 }).strict();
 
-const UploadBodySchema = z.object({
-  account_id:      z.string().uuid(),
-  idempotency_key: z.string().min(1).max(200),
-}).strict();
-
-// ── POST /bank-statements/import (Path 2 — direct JSON from local script) ────
+// ── POST /bank-statements/import (transactions read on the PC) ───────────────
 // Accepts pre-extracted transaction array; no file upload, no MinIO, no job record.
 // Creates fin_transactions + fin_pending_review_queue entries directly.
 
@@ -137,83 +116,6 @@ bankStatementsRouter.post('/import', async (req: Request, res: Response, next: N
   } catch (e) { next(e); }
 });
 
-// ── POST /bank-statements/upload ─────────────────────────────────────────────
-
-bankStatementsRouter.post(
-  '/upload',
-  upload.single('statement'),
-  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      if (!req.file) { err(res, 422, 'VALIDATION_ERROR', 'No file uploaded. Field name must be "statement".'); return; }
-
-      const parsed = UploadBodySchema.safeParse(req.body);
-      if (!parsed.success) {
-        err(res, 422, 'VALIDATION_ERROR', 'account_id and idempotency_key are required.');
-        return;
-      }
-      const { account_id, idempotency_key } = parsed.data;
-      const { ownerId } = req.rlsCtx;
-
-      const mimeType  = req.file.mimetype || 'application/octet-stream';
-      const objectKey = statementObjectKey(ownerId, req.file.originalname);
-
-      // Upload to MinIO before touching the DB — if MinIO fails the request fails
-      // cleanly with no orphaned DB record.
-      await ensureBucket(BUCKET_STATEMENTS);
-      await minioClient.putObject(
-        BUCKET_STATEMENTS,
-        objectKey,
-        req.file.buffer,
-        req.file.size,
-        { 'Content-Type': mimeType },
-      );
-      logger.info({ entity: 'MINIO', action: 'OBJECT_PUT', bucket: BUCKET_STATEMENTS, key: objectKey });
-
-      const storagePath = objectKey;
-
-      const client = await familyPool.connect();
-      try {
-        const rec = await withOwnerRLS(client, req.rlsCtx, async (c) => {
-          // Verify the account belongs to this owner (RLS enforces this via the SELECT)
-          const acct = await c.query(
-            `SELECT id FROM fin_accounts WHERE id = $1 AND is_active = true`,
-            [account_id],
-          );
-          if (acct.rows.length === 0) {
-            throw Object.assign(new Error('Account not found or inactive.'), { statusCode: 404, code: 'NOT_FOUND' });
-          }
-
-          return c.query(
-            `INSERT INTO fin_bank_statement_jobs
-               (owner_id, account_id, status, file_name, storage_path, mime_type, idempotency_key)
-             VALUES ($1,$2,'PENDING',$3,$4,$5,$6)
-             ON CONFLICT (idempotency_key) DO NOTHING
-             RETURNING *`,
-            [ownerId, account_id, req.file!.originalname, storagePath, mimeType, idempotency_key],
-          ).then(r => r.rows[0] ?? null);
-        });
-
-        if (!rec) {
-          // idempotency conflict — return the existing job
-          const existing = await withOwnerRLS(client, req.rlsCtx, (c) =>
-            c.query(`SELECT * FROM fin_bank_statement_jobs WHERE idempotency_key = $1`, [idempotency_key])
-              .then(r => r.rows[0]),
-          );
-          ok(res, existing, 200);
-          return;
-        }
-
-        logger.info({ entity: 'FINANCE', action: 'BANK_STATEMENT_UPLOADED', user_id: ownerId, record_id: rec.id, file_name: req.file!.originalname });
-        ok(res, rec, 201);
-      } catch (e: unknown) {
-        const typed = e as { statusCode?: number; code?: string; message?: string };
-        if (typed.statusCode) { err(res, typed.statusCode, typed.code ?? 'ERROR', typed.message ?? 'Error'); return; }
-        next(e);
-      } finally { client.release(); }
-    } catch (e) { next(e); }
-  },
-);
-
 // ── GET /bank-statements ──────────────────────────────────────────────────────
 
 bankStatementsRouter.get('/', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -262,55 +164,6 @@ bankStatementsRouter.get('/:id', async (req: Request, res: Response, next: NextF
       );
       if (!row) { err(res, 404, 'NOT_FOUND', 'Job not found.'); return; }
       ok(res, row);
-    } finally { client.release(); }
-  } catch (e) { next(e); }
-});
-
-// ── POST /bank-statements/:id/retry ──────────────────────────────────────────
-// Resets a FAILED job back to PENDING so the next batch run can pick it up.
-// Returns 409 if the MinIO object no longer exists (file must be re-uploaded).
-
-bankStatementsRouter.post('/:id/retry', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const parsed = UUIDParam.safeParse(req.params);
-    if (!parsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid UUID.'); return; }
-    const { ownerId } = req.rlsCtx;
-
-    const client = await familyPool.connect();
-    try {
-      const job = await withOwnerRLS(client, req.rlsCtx, (c) =>
-        c.query(`SELECT * FROM fin_bank_statement_jobs WHERE id = $1`, [parsed.data.id])
-          .then(r => r.rows[0] ?? null),
-      );
-      if (!job) { err(res, 404, 'NOT_FOUND', 'Job not found.'); return; }
-      if (job.status !== 'FAILED' && job.status !== 'PROCESSING') {
-        err(res, 409, 'CONFLICT', `Only FAILED or stuck PROCESSING jobs can be retried. Current status: ${job.status}.`);
-        return;
-      }
-
-      // Confirm the source file still exists in MinIO before resetting
-      try {
-        await minioClient.statObject(BUCKET_STATEMENTS, job.storage_path);
-      } catch {
-        err(res, 409, 'FILE_MISSING', 'The original file is no longer in storage. Please re-upload the statement.');
-        return;
-      }
-
-      const updated = await withOwnerRLS(client, req.rlsCtx, (c) =>
-        c.query(
-          `UPDATE fin_bank_statement_jobs
-           SET status = 'PENDING', error_detail = NULL,
-               started_at = NULL, completed_at = NULL,
-               rows_parsed = NULL, rows_imported = NULL, rows_skipped = NULL,
-               updated_at = now()
-           WHERE id = $1
-           RETURNING *`,
-          [parsed.data.id],
-        ).then(r => r.rows[0]),
-      );
-
-      logger.info({ entity: 'FINANCE', action: 'BANK_STATEMENT_RETRY', user_id: ownerId, record_id: parsed.data.id });
-      ok(res, updated);
     } finally { client.release(); }
   } catch (e) { next(e); }
 });

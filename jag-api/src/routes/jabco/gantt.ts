@@ -121,7 +121,7 @@ jabcoGanttRouter.patch('/:taskId', async (req: Request, res: Response, next: Nex
     if (!bodyParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
 
     const body   = bodyParsed.data;
-    const { taskId } = paramParsed.data;
+    const { taskId, projectId } = paramParsed.data;
     const { userId, tenantId } = req.rlsCtx;
 
     const setCols: string[] = ['last_modified_at = now()', 'updated_at = now()'];
@@ -135,12 +135,13 @@ jabcoGanttRouter.patch('/:taskId', async (req: Request, res: Response, next: Nex
     if (body.planned_end             !== undefined) setCols.push(`planned_end            = ${push(body.planned_end)}`);
 
     params.push(taskId);
+    params.push(projectId);
 
     const client = await commercialPool.connect();
     try {
       const updated = await withTenantRLS(client, req.rlsCtx, (c) =>
         c.query(
-          `UPDATE jabco_project_gantt SET ${setCols.join(', ')} WHERE id = $${params.length} RETURNING *`,
+          `UPDATE jabco_project_gantt SET ${setCols.join(', ')} WHERE id = $${params.length - 1} AND project_id = $${params.length} RETURNING *`,
           params,
         ).then(r => r.rows[0] ?? null),
       );

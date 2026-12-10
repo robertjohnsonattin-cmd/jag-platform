@@ -5,10 +5,11 @@ import { jabcoApi } from '../api/jabco'
 import { crmApi } from '../api/crm'
 import { financeApi } from '../api/finance'
 import ConfirmDeleteModal from '../components/ui/ConfirmDeleteModal'
+import { ttToday } from '../lib/entities'
 import type {
   Project, BoqItem, VariationOrder, ProgressClaim, PaymentCertificate,
   VendorInvoice, SiteDiaryEntry, ProjectStatus,
-  ProjectTask, PunchListItem, SiteIncident, QualityInspection,
+  ProjectTask, PunchListItem, SiteIncident, QualityInspection, ScheduleTask,
 } from '../types/jabco'
 import type { InsurancePolicy, InsurancePolicyType } from '../types/finance'
 
@@ -1903,7 +1904,7 @@ function QualityTab({ project }: { project: Project }) {
   const qc = useQueryClient()
   const [showAdd, setShowAdd] = useState(false)
   const [form, setForm] = useState({
-    inspection_date: new Date().toISOString().slice(0, 10),
+    inspection_date: ttToday(),
     inspector_name: '',
     area_inspected: '',
     checklist_result: 'PASS' as QualityInspection['checklist_result'],
@@ -1930,8 +1931,31 @@ function QualityTab({ project }: { project: Project }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['jabco-quality', project.id] })
       setShowAdd(false)
-      setForm({ inspection_date: new Date().toISOString().slice(0, 10), inspector_name: '', area_inspected: '', checklist_result: 'PASS', defects_noted: '', follow_up_required: false, follow_up_date: '' })
+      setForm({ inspection_date: ttToday(), inspector_name: '', area_inspected: '', checklist_result: 'PASS', defects_noted: '', follow_up_required: false, follow_up_date: '' })
     },
+  })
+
+  const [editing, setEditing] = useState<QualityInspection | null>(null)
+  const [edit, setEdit] = useState({ checklist_result: 'PASS' as QualityInspection['checklist_result'], defects_noted: '', follow_up_required: false, follow_up_date: '' })
+  function openEdit(qi: QualityInspection) {
+    setEditing(qi)
+    setEdit({
+      checklist_result: qi.checklist_result,
+      defects_noted: qi.defects_noted ?? '',
+      follow_up_required: qi.follow_up_required,
+      follow_up_date: qi.follow_up_date ? qi.follow_up_date.slice(0, 10) : '',
+    })
+  }
+  const { mutate: saveEdit, isPending: savingEdit } = useMutation({
+    mutationFn: (qi: QualityInspection) => jabcoApi.updateQualityInspection(project.id, qi.id, {
+      checklist_result: edit.checklist_result,
+      defects_noted: edit.defects_noted.trim() || null,
+      follow_up_required: edit.follow_up_required,
+      // No follow-up → clear any old date so it stops showing as due.
+      follow_up_date: edit.follow_up_required && edit.follow_up_date ? edit.follow_up_date : null,
+    }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['jabco-quality', project.id] }); setEditing(null) },
+    onError: (e: Error) => alert(e.message || t('refTable.saveFailed')),
   })
 
   const inspections = data?.inspections ?? []
@@ -1962,6 +1986,7 @@ function QualityTab({ project }: { project: Project }) {
                 <th className="px-3 py-2 text-center font-medium">{t('jabco.qualityResult', 'Result')}</th>
                 <th className="px-3 py-2 text-center font-medium">{t('jabco.qualityFollowUp', 'Follow-up')}</th>
                 <th className="px-4 py-2 text-left font-medium">{t('jabco.qualityDefects', 'Defects / Notes')}</th>
+                <th className="px-3 py-2" />
               </tr>
             </thead>
             <tbody>
@@ -1982,6 +2007,9 @@ function QualityTab({ project }: { project: Project }) {
                     }
                   </td>
                   <td className="px-4 py-2 text-slate-400">{qi.defects_noted ?? '—'}</td>
+                  <td className="px-3 py-2 text-right">
+                    <button onClick={() => openEdit(qi)} className="text-[11px] text-slate-400 hover:text-white">{t('common.edit', 'Edit')}</button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -2032,6 +2060,237 @@ function QualityTab({ project }: { project: Project }) {
                 className="px-4 py-2 bg-orange-700 hover:bg-orange-600 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">
                 {adding ? t('jabco.adding', 'Adding…') : t('jabco.addInspection', 'Add Inspection')}
               </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {editing && (
+        <Modal title={t('jabco.editInspection', 'Update inspection')} onClose={() => setEditing(null)}>
+          <div className="space-y-3">
+            <p className="text-xs text-slate-400">{fmtDate(editing.inspection_date)} · {editing.area_inspected} · {editing.inspector_name}</p>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">{t('jabco.qualityResult', 'Result')}</label>
+              <select value={edit.checklist_result} onChange={e => setEdit(f => ({ ...f, checklist_result: e.target.value as QualityInspection['checklist_result'] }))} className={cls}>
+                <option value="PASS">{t('jabco.resultPass', 'Pass')}</option>
+                <option value="FAIL">{t('jabco.resultFail', 'Fail')}</option>
+                <option value="CONDITIONAL">{t('jabco.resultConditional', 'Conditional')}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">{t('jabco.qualityDefects', 'Defects Noted')}</label>
+              <textarea rows={3} maxLength={2000} value={edit.defects_noted} onChange={e => setEdit(f => ({ ...f, defects_noted: e.target.value }))} className={cls + ' resize-none'} />
+            </div>
+            <div className="flex items-center gap-3">
+              <input type="checkbox" id="edit_follow_up_req" checked={edit.follow_up_required}
+                onChange={e => setEdit(f => ({ ...f, follow_up_required: e.target.checked }))} className="rounded" />
+              <label htmlFor="edit_follow_up_req" className="text-xs text-slate-300">{t('jabco.followUpRequired', 'Follow-up Required')}</label>
+              {edit.follow_up_required && (
+                <input type="date" value={edit.follow_up_date} aria-label={t('jabco.followUpDate', 'Follow-up date')} onChange={e => setEdit(f => ({ ...f, follow_up_date: e.target.value }))}
+                  className="bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-slate-100 focus:outline-none focus:border-orange-500" />
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setEditing(null)} className="px-4 py-2 text-sm text-slate-300 hover:text-white">{t('common.cancel', 'Cancel')}</button>
+              <button onClick={() => saveEdit(editing)} disabled={savingEdit}
+                className="px-4 py-2 bg-orange-700 hover:bg-orange-600 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{t('common.save', 'Save')}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+// ── Schedule Tab (Gantt) ──────────────────────────────────────────────────────
+// The planned timeline: each line has planned dates, actual dates and % done.
+// Not the same as the Tasks tab, which is the mobilisation / post-mortem to-do list.
+
+const d10 = (d: string | null) => (d ? d.slice(0, 10) : '')
+
+function ScheduleTab({ project }: { project: Project }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const today = ttToday()
+  const { data: rows = [], isLoading } = useQuery({
+    queryKey: ['jabco-schedule', project.id],
+    queryFn: () => jabcoApi.getSchedule(project.id),
+  })
+  const refresh = () => qc.invalidateQueries({ queryKey: ['jabco-schedule', project.id] })
+
+  const [showAdd, setShowAdd] = useState(false)
+  const [form, setForm] = useState({ task_name: '', planned_start: today, planned_end: today, predecessor_id: '' })
+  const add = useMutation({
+    mutationFn: () => jabcoApi.createScheduleTask(project.id, {
+      task_name: form.task_name.trim(), planned_start: form.planned_start, planned_end: form.planned_end,
+      predecessor_id: form.predecessor_id || undefined,
+    }),
+    onSuccess: () => { refresh(); setShowAdd(false); setForm({ task_name: '', planned_start: today, planned_end: today, predecessor_id: '' }) },
+    onError: (e: Error) => alert(e.message || t('refTable.saveFailed')),
+  })
+
+  const [editing, setEditing] = useState<ScheduleTask | null>(null)
+  const [edit, setEdit] = useState({ planned_start: '', planned_end: '', actual_start: '', actual_end: '', pct: '' })
+  function openEdit(r: ScheduleTask) {
+    setEditing(r)
+    setEdit({
+      planned_start: d10(r.planned_start), planned_end: d10(r.planned_end),
+      actual_start: d10(r.actual_start), actual_end: d10(r.actual_end),
+      pct: String(Number(r.completion_percentage)),
+    })
+  }
+  // Send only what changed. The server can set dates but not clear them, so an
+  // actual date, once entered, can be corrected but not blanked.
+  function editPatch(r: ScheduleTask) {
+    const p: Parameters<typeof jabcoApi.updateScheduleTask>[2] = {}
+    if (edit.planned_start && edit.planned_start !== d10(r.planned_start)) p.planned_start = edit.planned_start
+    if (edit.planned_end && edit.planned_end !== d10(r.planned_end)) p.planned_end = edit.planned_end
+    if (edit.actual_start && edit.actual_start !== d10(r.actual_start)) p.actual_start = edit.actual_start
+    if (edit.actual_end && edit.actual_end !== d10(r.actual_end)) p.actual_end = edit.actual_end
+    const pct = Number(edit.pct)
+    if (edit.pct !== '' && Number.isFinite(pct) && pct !== Number(r.completion_percentage)) p.completion_percentage = Math.min(100, Math.max(0, pct))
+    // Finishing a line marks it 100%.
+    if (p.actual_end && p.completion_percentage === undefined && Number(r.completion_percentage) < 100) p.completion_percentage = 100
+    return p
+  }
+  const save = useMutation({
+    mutationFn: ({ r, p }: { r: ScheduleTask; p: Parameters<typeof jabcoApi.updateScheduleTask>[2] }) => jabcoApi.updateScheduleTask(project.id, r.id, p),
+    onSuccess: () => { refresh(); setEditing(null) },
+    onError: (e: Error) => alert(e.message || t('refTable.saveFailed')),
+  })
+
+  const nameOf = (id: string | null) => rows.find(r => r.id === id)?.task_name ?? '—'
+  const addInvalid = !form.task_name.trim() || !form.planned_start || !form.planned_end || form.planned_end < form.planned_start
+  const editInvalid = (edit.planned_end && edit.planned_start && edit.planned_end < edit.planned_start)
+    || (edit.actual_end && edit.actual_start && edit.actual_end < edit.actual_start)
+
+  if (isLoading) return <div className="text-center text-slate-500 text-sm py-8">{t('common.loading', 'Loading…')}</div>
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <p className="text-xs text-slate-500">{t('jabco.scheduleHint', 'Planned timeline for the job. Overdue lines are flagged in red.')}</p>
+        <button onClick={() => setShowAdd(true)}
+          className="px-3 py-1.5 bg-orange-700 hover:bg-orange-600 text-white text-xs rounded-lg transition-colors">
+          {t('jabco.addScheduleLine', '+ Add line')}
+        </button>
+      </div>
+
+      {rows.length === 0 && <div className="text-center text-slate-500 text-sm py-8">{t('jabco.noSchedule', 'No schedule yet')}</div>}
+
+      {rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-700">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-slate-500 border-b border-slate-700 bg-slate-800">
+                <th className="px-3 py-2 text-left font-medium">{t('jabco.scheduleLine', 'Line')}</th>
+                <th className="px-3 py-2 text-left font-medium">{t('jabco.planned', 'Planned')}</th>
+                <th className="px-3 py-2 text-left font-medium">{t('jabco.actual', 'Actual')}</th>
+                <th className="px-3 py-2 text-left font-medium w-40">{t('jabco.progress', 'Progress')}</th>
+                <th className="px-3 py-2 text-left font-medium">{t('jabco.after', 'After')}</th>
+                <th className="px-3 py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(r => {
+                const pct = Number(r.completion_percentage)
+                const late = !r.actual_end && d10(r.planned_end) < today
+                return (
+                  <tr key={r.id} className="border-b border-slate-700/40 hover:bg-slate-700/20">
+                    <td className="px-3 py-2 text-slate-200">{r.task_name}</td>
+                    <td className={`px-3 py-2 whitespace-nowrap ${late ? 'text-red-400' : 'text-slate-400'}`}>
+                      {fmtDate(r.planned_start)} – {fmtDate(r.planned_end)}{late && <span className="ml-1">({t('jabco.overdue', 'overdue')})</span>}
+                    </td>
+                    <td className="px-3 py-2 text-slate-400 whitespace-nowrap">
+                      {r.actual_start ? `${fmtDate(r.actual_start)} – ${r.actual_end ? fmtDate(r.actual_end) : '…'}` : '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 min-w-16 h-1.5 bg-slate-700 rounded">
+                          <div className={`h-1.5 rounded ${pct >= 100 ? 'bg-green-500' : 'bg-orange-500'}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                        </div>
+                        <span className="text-slate-400 w-9 text-right">{pct}%</span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-slate-500">{r.predecessor_id ? nameOf(r.predecessor_id) : '—'}</td>
+                    <td className="px-3 py-2 text-right">
+                      <button onClick={() => openEdit(r)} className="text-[11px] text-slate-400 hover:text-white">{t('jabco.update', 'Update')}</button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {showAdd && (
+        <Modal title={t('jabco.addScheduleLine', 'Add schedule line')} onClose={() => setShowAdd(false)}>
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">{t('jabco.scheduleLine', 'Line')} *</label>
+              <input value={form.task_name} maxLength={200} onChange={e => setForm(f => ({ ...f, task_name: e.target.value }))} className={cls} placeholder={t('jabco.scheduleLinePlaceholder', 'e.g. Foundations, Block A')} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('jabco.plannedStart', 'Planned start')} *</label>
+                <input type="date" value={form.planned_start} onChange={e => setForm(f => ({ ...f, planned_start: e.target.value }))} className={cls} />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('jabco.plannedEnd', 'Planned end')} *</label>
+                <input type="date" value={form.planned_end} min={form.planned_start} onChange={e => setForm(f => ({ ...f, planned_end: e.target.value }))} className={cls} />
+              </div>
+            </div>
+            {rows.length > 0 && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('jabco.startsAfter', 'Starts after (optional)')}</label>
+                <select value={form.predecessor_id} onChange={e => setForm(f => ({ ...f, predecessor_id: e.target.value }))} className={cls}>
+                  <option value="">—</option>
+                  {rows.map(r => <option key={r.id} value={r.id}>{r.task_name}</option>)}
+                </select>
+              </div>
+            )}
+            {form.planned_end < form.planned_start && <p className="text-xs text-red-400">{t('jabco.endBeforeStart', 'End date is before the start date.')}</p>}
+            <div className="flex justify-end pt-2">
+              <button onClick={() => add.mutate()} disabled={addInvalid || add.isPending}
+                className="px-4 py-2 bg-orange-700 hover:bg-orange-600 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{t('common.save', 'Save')}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {editing && (
+        <Modal title={editing.task_name} onClose={() => setEditing(null)}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('jabco.plannedStart', 'Planned start')}</label>
+                <input type="date" value={edit.planned_start} onChange={e => setEdit(f => ({ ...f, planned_start: e.target.value }))} className={cls} />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('jabco.plannedEnd', 'Planned end')}</label>
+                <input type="date" value={edit.planned_end} onChange={e => setEdit(f => ({ ...f, planned_end: e.target.value }))} className={cls} />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('jabco.lineActualStart', 'Actually started')}</label>
+                <input type="date" value={edit.actual_start} max={today} onChange={e => setEdit(f => ({ ...f, actual_start: e.target.value }))} className={cls} />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('jabco.lineActualEnd', 'Actually finished')}</label>
+                <input type="date" value={edit.actual_end} max={today} onChange={e => setEdit(f => ({ ...f, actual_end: e.target.value }))} className={cls} />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">{t('jabco.percentDone', '% done')}</label>
+              <input type="number" min="0" max="100" step="5" value={edit.pct} onChange={e => setEdit(f => ({ ...f, pct: e.target.value }))} className={cls} />
+            </div>
+            <p className="text-[11px] text-slate-500">{t('jabco.scheduleEditHint', 'Entering a finish date sets the line to 100% unless you change it.')}</p>
+            {editInvalid && <p className="text-xs text-red-400">{t('jabco.endBeforeStart', 'End date is before the start date.')}</p>}
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setEditing(null)} className="px-4 py-2 text-sm text-slate-300 hover:text-white">{t('common.cancel', 'Cancel')}</button>
+              <button onClick={() => { const p = editPatch(editing); if (Object.keys(p).length) save.mutate({ r: editing, p }); else setEditing(null) }}
+                disabled={!!editInvalid || save.isPending}
+                className="px-4 py-2 bg-orange-700 hover:bg-orange-600 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{t('common.save', 'Save')}</button>
             </div>
           </div>
         </Modal>
@@ -2330,7 +2589,7 @@ function CloseoutTab({ project }: { project: Project }) {
 
 // ── Detail Panel ──────────────────────────────────────────────────────────────
 
-type DetailTab = 'overview' | 'boq' | 'vos' | 'certs' | 'invoices' | 'diary' | 'tasks' | 'punch-list' | 'incidents' | 'quality' | 'bonds' | 'closeout'
+type DetailTab = 'overview' | 'boq' | 'vos' | 'certs' | 'invoices' | 'diary' | 'schedule' | 'tasks' | 'punch-list' | 'incidents' | 'quality' | 'bonds' | 'closeout'
 
 function DetailPanel({ project, onClose }: { project: Project; onClose: () => void }) {
   const { t } = useTranslation()
@@ -2343,6 +2602,7 @@ function DetailPanel({ project, onClose }: { project: Project; onClose: () => vo
     { id: 'certs',      label: t('jabco.tabs.certs', 'Payment Certs') },
     { id: 'invoices',   label: t('jabco.tabs.invoices', 'Vendor Invoices') },
     { id: 'diary',      label: t('jabco.tabs.diary', 'Site Diary') },
+    { id: 'schedule',   label: t('jabco.tabs.schedule', 'Schedule') },
     { id: 'tasks',      label: t('jabco.tabs.tasks', 'Tasks') },
     { id: 'punch-list', label: t('jabco.tabs.punchList', 'Punch List') },
     { id: 'incidents',  label: t('jabco.tabs.incidents', 'Incidents') },
@@ -2393,6 +2653,7 @@ function DetailPanel({ project, onClose }: { project: Project; onClose: () => vo
         {tab === 'certs'      && <PaymentCertsTab    project={project} />}
         {tab === 'invoices'   && <VendorInvoicesTab  project={project} />}
         {tab === 'diary'      && <SiteDiaryTab       project={project} />}
+        {tab === 'schedule'   && <ScheduleTab        project={project} />}
         {tab === 'tasks'      && <TasksTab           project={project} />}
         {tab === 'punch-list' && <PunchListTab       project={project} />}
         {tab === 'incidents'  && <IncidentsTab       project={project} />}

@@ -64,31 +64,5 @@ export const expensesApi = {
 
   delete: (id: string) =>
     api.delete<{ deleted: boolean; id: string }>(`/finance/expenses/${id}`),
-
-  /** Read a receipt photo (Gemini). Stores nothing server-side. */
-  scanReceipt: (image: Blob, fileName = 'receipt.jpg') => {
-    const fd = new FormData()
-    fd.append('receipt', image, fileName)
-    return api.postForm<ReceiptScan>('/finance/expenses/scan-receipt', fd)
-  },
-
-  /** Attach the (already shrunk) receipt image to a saved expense → MinIO. */
-  uploadReceipt: (id: string, image: Blob, fileName = 'receipt.jpg') => {
-    const fd = new FormData()
-    fd.append('receipt', image, fileName)
-    return api.postForm<{ id: string; receipt_path: string }>(`/finance/expenses/${id}/receipt`, fd)
-  },
 }
 
-export interface ReceiptScan {
-  looksLikeReceipt: boolean
-  vendor: string | null
-  total: number | null
-  currency: string | null
-  date: string | null
-  summary: string | null
-  category: string | null
-  paymentHint: 'CASH' | 'CARD' | null
-  fuelLitres: number | null
-  confidence: 'HIGH' | 'MEDIUM' | 'LOW'
-}

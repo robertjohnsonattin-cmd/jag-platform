@@ -1,108 +1,32 @@
-// Document import job tracker — Path 1 (cloud upload → MinIO → Ollama batch → review → approve)
+// Loan / investment / insurance statements waiting for review, then approval.
 //
-// POST   /api/v1/finance/document-jobs/upload         — upload file, enqueue extraction job
-// POST   /api/v1/finance/document-jobs/trigger        — signal workstation to run batch now
-// GET    /api/v1/finance/document-jobs/trigger/status — workstation polls this every 2 min
-// POST   /api/v1/finance/document-jobs/trigger/clear  — workstation calls after batch completes
+// POST   /api/v1/finance/document-jobs/import         — data read on the PC (C:\JAG\_INTAKE → jag_post.py), lands in REVIEW
 // GET    /api/v1/finance/document-jobs                — list jobs (newest first)
 // GET    /api/v1/finance/document-jobs/:id            — job detail + extracted data
 // POST   /api/v1/finance/document-jobs/:id/approve    — write extracted_data to target table
-// DELETE /api/v1/finance/document-jobs/:id            — delete job + MinIO object (terminal states)
+// DELETE /api/v1/finance/document-jobs/:id            — delete job (terminal states)
 //
 // doc_type LOAN      → fin_mortgages_loans
 // doc_type INVESTMENT → fin_investments (one or more holdings per statement)
 // doc_type INSURANCE → fin_insurance_policies
+//
+// Until 2026-11-30 files were also uploaded here (POST /upload → MinIO → nightly Ollama batch on the PC,
+// woken by POST /trigger over an SSE /listen channel). That path was removed: documents now come in only
+// through the PC drop folder. Older jobs still carry a MinIO storage_path; imported ones carry
+// "local:<file name>" because the original stays in Robert's own filing folders and is never touched here.
 
-import path from 'path';
 import { Router, type Request, type Response, type NextFunction } from 'express';
-import multer from 'multer';
 import { z } from 'zod';
 import { withOwnerRLS } from '../../middleware/rls';
 import { familyPool } from '../../db/index';
 import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
-import {
-  minioClient, ensureBucket, mediaObjectKey, BUCKET_DOCUMENTS,
-} from '../../lib/minio';
+import { minioClient, BUCKET_DOCUMENTS } from '../../lib/minio';
 
 export const documentJobsRouter = Router();
 
-// ── SSE push trigger ──────────────────────────────────────────────────────────
-// When user clicks "Process Now", the API pushes a trigger event to the
-// workstation via SSE. Zero polling — the workstation connects once on login
-// and receives the event instantly.
-const sseClients = new Set<Response>();
-let triggeredAt: Date | null = null;
-
-// GET /listen — workstation connects here on startup and holds the connection
-documentJobsRouter.get('/listen', (req: Request, res: Response): void => {
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.flushHeaders();
-
-  sseClients.add(res);
-  logger.info({ entity: 'FINANCE', action: 'SSE_CONNECTED', user_id: req.rlsCtx.ownerId, clients: sseClients.size });
-
-  // Heartbeat every 30s keeps the connection alive through proxies/load balancers
-  const heartbeat = setInterval(() => {
-    res.write('event: heartbeat\ndata: {}\n\n');
-  }, 30_000);
-
-  req.on('close', () => {
-    sseClients.delete(res);
-    clearInterval(heartbeat);
-    logger.info({ entity: 'FINANCE', action: 'SSE_DISCONNECTED', clients: sseClients.size });
-  });
-});
-
-// POST /trigger — UI calls this when user clicks "Process Now"
-documentJobsRouter.post('/trigger', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    triggeredAt = new Date();
-    logger.info({ entity: 'FINANCE', action: 'BATCH_TRIGGER_SET', user_id: req.rlsCtx.ownerId, sse_clients: sseClients.size });
-
-    // Push instantly to all connected workstation listeners
-    const payload = JSON.stringify({ triggered_at: triggeredAt });
-    for (const client of sseClients) {
-      client.write(`event: trigger\ndata: ${payload}\n\n`);
-    }
-
-    ok(res, { triggered: true, triggered_at: triggeredAt, sse_clients: sseClients.size });
-  } catch (e) { next(e); }
-});
-
-// GET /trigger/status — kept for UI polling fallback
-documentJobsRouter.get('/trigger/status', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    ok(res, { pending: triggeredAt !== null, triggered_at: triggeredAt ?? null });
-  } catch (e) { next(e); }
-});
-
-// POST /trigger/clear — workstation calls after batch completes
-documentJobsRouter.post('/trigger/clear', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    triggeredAt = null;
-    logger.info({ entity: 'FINANCE', action: 'BATCH_TRIGGER_CLEARED', user_id: req.rlsCtx.ownerId });
-    ok(res, { cleared: true });
-  } catch (e) { next(e); }
-});
-
 const DOC_TYPES = ['LOAN', 'INVESTMENT', 'INSURANCE'] as const;
 type DocType = typeof DOC_TYPES[number];
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (['.pdf', '.csv', '.txt'].includes(ext)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Only PDF, CSV, and TXT files are accepted.'));
-    }
-  },
-});
 
 const UUIDParam = z.object({ id: z.string().uuid() });
 
@@ -113,10 +37,28 @@ const JobQuerySchema = z.object({
   offset:   z.coerce.number().int().min(0).default(0),
 }).strict();
 
-const UploadBodySchema = z.object({
+// Same shapes the extraction prompts produce (digital-os jag_ingest.py DOC_PROMPTS). Kept loose on purpose:
+// a model can return nulls or extra fields. Nothing is written to loans/investments/insurance until Robert
+// approves the job, where overrides are validated and the target tables' constraints apply.
+const ImportBodySchema = z.object({
   doc_type:        z.enum(DOC_TYPES),
+  file_name:       z.string().min(1).max(300),
   idempotency_key: z.string().min(1).max(200),
+  extracted_data:  z.record(z.string(), z.unknown()),
 }).strict();
+
+/** Imported jobs point at a file on the PC, not at MinIO. */
+export const LOCAL_PREFIX = 'local:';
+
+async function removeStoredFile(storagePath: string): Promise<void> {
+  if (!storagePath || storagePath.startsWith(LOCAL_PREFIX)) return;
+  try {
+    await minioClient.removeObject(BUCKET_DOCUMENTS, storagePath);
+    logger.info({ entity: 'MINIO', action: 'OBJECT_DELETED', bucket: BUCKET_DOCUMENTS, key: storagePath });
+  } catch (minioErr) {
+    logger.warn({ entity: 'MINIO', action: 'OBJECT_DELETE_FAILED', key: storagePath, error: (minioErr as Error).message });
+  }
+}
 
 // ── Approve body schemas per doc_type ─────────────────────────────────────────
 // The approve endpoint takes owner_entity_id (required) plus optional overrides
@@ -182,67 +124,44 @@ const ApproveInsuranceSchema = z.object({
   }).optional(),
 }).strict();
 
-// ── POST /document-jobs/upload ────────────────────────────────────────────────
+// ── POST /document-jobs/import ────────────────────────────────────────────────
+// Idempotent on idempotency_key: a replay returns the existing job with 200.
 
-documentJobsRouter.post(
-  '/upload',
-  upload.single('document'),
-  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+documentJobsRouter.post('/import', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const parsed = ImportBodySchema.safeParse(req.body);
+    if (!parsed.success) { err(res, 422, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid body.'); return; }
+    const { doc_type, file_name, idempotency_key, extracted_data } = parsed.data;
+    const { ownerId } = req.rlsCtx;
+
+    const client = await familyPool.connect();
     try {
-      if (!req.file) {
-        err(res, 422, 'VALIDATION_ERROR', 'No file uploaded. Field name must be "document".');
-        return;
-      }
-
-      const parsed = UploadBodySchema.safeParse(req.body);
-      if (!parsed.success) {
-        err(res, 422, 'VALIDATION_ERROR', 'doc_type and idempotency_key are required.');
-        return;
-      }
-      const { doc_type, idempotency_key } = parsed.data;
-      const { ownerId } = req.rlsCtx;
-
-      const mimeType  = req.file.mimetype || 'application/octet-stream';
-      const objectKey = mediaObjectKey(ownerId, `doc-jobs/${doc_type.toLowerCase()}`, 'upload', req.file.originalname);
-
-      await ensureBucket(BUCKET_DOCUMENTS);
-      await minioClient.putObject(
-        BUCKET_DOCUMENTS,
-        objectKey,
-        req.file.buffer,
-        req.file.size,
-        { 'Content-Type': mimeType },
+      const rec = await withOwnerRLS(client, req.rlsCtx, (c) =>
+        c.query(
+          `INSERT INTO fin_document_jobs
+             (owner_id, doc_type, status, file_name, storage_path, mime_type, extracted_data,
+              idempotency_key, completed_at)
+           VALUES ($1,$2,'REVIEW',$3,$4,'application/octet-stream',$5,$6, now())
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING *`,
+          [ownerId, doc_type, file_name, LOCAL_PREFIX + file_name, JSON.stringify(extracted_data), idempotency_key],
+        ).then(r => r.rows[0] ?? null),
       );
-      logger.info({ entity: 'MINIO', action: 'OBJECT_PUT', bucket: BUCKET_DOCUMENTS, key: objectKey });
 
-      const client = await familyPool.connect();
-      try {
-        const rec = await withOwnerRLS(client, req.rlsCtx, async (c) => {
-          return c.query(
-            `INSERT INTO fin_document_jobs
-               (owner_id, doc_type, status, file_name, storage_path, mime_type, idempotency_key)
-             VALUES ($1,$2,'PENDING',$3,$4,$5,$6)
-             ON CONFLICT (idempotency_key) DO NOTHING
-             RETURNING *`,
-            [ownerId, doc_type, req.file!.originalname, objectKey, mimeType, idempotency_key],
-          ).then(r => r.rows[0] ?? null);
-        });
+      if (!rec) {
+        const existing = await withOwnerRLS(client, req.rlsCtx, (c) =>
+          c.query(`SELECT * FROM fin_document_jobs WHERE idempotency_key = $1`, [idempotency_key])
+            .then(r => r.rows[0]),
+        );
+        ok(res, existing, 200);
+        return;
+      }
 
-        if (!rec) {
-          const existing = await withOwnerRLS(client, req.rlsCtx, (c) =>
-            c.query(`SELECT * FROM fin_document_jobs WHERE idempotency_key = $1`, [idempotency_key])
-              .then(r => r.rows[0]),
-          );
-          ok(res, existing, 200);
-          return;
-        }
-
-        logger.info({ entity: 'FINANCE', action: 'DOCUMENT_JOB_CREATED', user_id: ownerId, record_id: rec.id, doc_type, file_name: req.file!.originalname });
-        ok(res, rec, 201);
-      } catch (e) { next(e); } finally { client.release(); }
-    } catch (e) { next(e); }
-  },
-);
+      logger.info({ entity: 'FINANCE', action: 'DOCUMENT_JOB_IMPORTED', user_id: ownerId, record_id: rec.id, doc_type });
+      ok(res, rec, 201);
+    } finally { client.release(); }
+  } catch (e) { next(e); }
+});
 
 // ── GET /document-jobs ────────────────────────────────────────────────────────
 
@@ -461,13 +380,8 @@ documentJobsRouter.post('/:id/approve', async (req: Request, res: Response, next
         ),
       );
 
-      // Auto-delete the MinIO object — data is in the DB, file no longer needed
-      try {
-        await minioClient.removeObject(BUCKET_DOCUMENTS, job.storage_path as string);
-        logger.info({ entity: 'MINIO', action: 'OBJECT_DELETED', bucket: BUCKET_DOCUMENTS, key: job.storage_path });
-      } catch (minioErr) {
-        logger.warn({ entity: 'MINIO', action: 'OBJECT_DELETE_FAILED', key: job.storage_path, error: (minioErr as Error).message });
-      }
+      // Old web-uploaded jobs: drop the MinIO copy now the data is in the DB. Imported jobs: nothing to do.
+      await removeStoredFile(job.storage_path as string);
 
       ok(res, { approved: true, target_record_ids: createdIds });
     } catch (e) { next(e); } finally { client.release(); }
@@ -497,15 +411,8 @@ documentJobsRouter.delete('/:id', async (req: Request, res: Response, next: Next
         return;
       }
 
-      // Delete MinIO object if not yet cleared (APPROVED jobs auto-delete on approve)
-      if (job.status !== 'APPROVED') {
-        try {
-          await minioClient.removeObject(BUCKET_DOCUMENTS, job.storage_path as string);
-          logger.info({ entity: 'MINIO', action: 'OBJECT_DELETED', bucket: BUCKET_DOCUMENTS, key: job.storage_path });
-        } catch (minioErr) {
-          logger.warn({ entity: 'MINIO', action: 'OBJECT_DELETE_FAILED', key: job.storage_path, error: (minioErr as Error).message });
-        }
-      }
+      // APPROVED jobs already dropped their MinIO copy on approve
+      if (job.status !== 'APPROVED') await removeStoredFile(job.storage_path as string);
 
       await withOwnerRLS(client, req.rlsCtx, (c) =>
         c.query(`DELETE FROM fin_document_jobs WHERE id = $1`, [parsed.data.id]),

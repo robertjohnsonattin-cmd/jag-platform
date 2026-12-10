@@ -63,31 +63,27 @@ everything to 3. **Fixed to `INTERVAL '5 days'`, deployed same day.** No backfil
 needed — the daily cron hadn't yet run against the old code for the newly-relevant window, so the
 very next scheduled run already used the corrected 5-day rule for every tenant, not just Ashante.
 
-### Paper Inbox watcher (`scripts/paper-inbox/`) — added 2026-11-30, run by hand
-Turns the paper pile into filed scans. **Not** the statement watcher (`scripts/stmt-watcher/`, bank statements only) and **not** `doc-import` below (loan/investment/insurance).
-- Build once: `npm install && npm run build` in `scripts/paper-inbox/`. Run: double-click `run-now.bat` (or `node dist/index.js`, `--dry-run` to see what would happen).
-- Config: `inbox-config.json` (copy of `inbox-config.example.json`): `filing_root` (default `C:\JAG Filing`) and `folders[]` — each `{ name, mode: "jag"|"local", path, entity_id? }`. Inbox folders are created on first run.
-  - `"jag"` → each scan is POSTed to `/api/v1/finance/paper-inbox` (one per request), lands in **Finance → Paper Inbox** already read (Gemini), then the local file moves to `Filed\<name>\YYYY\MM\2026-11-14_Massy-Stores_1250.00.jpg`. `entity_id` pre-selects "whose expense". A scan JAG already has → `Filed\<name>\_duplicates\`.
-  - `"local"` → **personal papers; never leave the PC.** Photos: Windows' built-in OCR (`win-ocr.ps1`, rebuilds printed rows from word positions) → Ollama text model picks vendor/total/date → filed the same way + one row in `Filed\<name>\register.csv` (opens in Excel; formula-injection-safe). A total/date the model gives that is not in the OCR text is dropped from the file name and marked LOW. PDFs with a text layer → text model; scanned PDFs and HEIC → filed as `undated_unknown_…` for a manual look. No OCR → `llava` fallback, total never trusted.
-- Credentials: `.env.paper-inbox` (`KC_USERNAME`, `KC_PASSWORD`, `KC_SECRET`, `JAG_API_URL`, `OLLAMA_URL`, `OLLAMA_MODEL_TEXT` default `llama3.2`, `OLLAMA_MODEL_VISION` default `llava`). If absent, falls back to `../stmt-watcher/.env.stmt-watcher` — **but deliberately ignores its `LLM_URL`/`LLM_MODEL`, which point at LM Studio** (found 2026-11-30: LM Studio answers Ollama's `/api/chat` with an error that was being filed as "unread").
-- Failure handling: JAG/Ollama/sign-in unreachable or misconfigured → file **stays in the inbox** (rest of that folder skipped this run). JAG refusing a file (4xx) → `<inbox>\_failed\` + `.error`.
-- Not a scheduled task (unlike stmt-watcher, whose `register-task.ps1` writes `KC_PASSWORD` in plain text into `run-watcher.ps1` — not copied here).
-- Tested 2026-11-30 against a scratch folder with synthetic receipts (production API never contacted): local OCR path read Superpharm / 177.18 / 2026-11-14 correctly, ~13 s per receipt; llava alone had read 17.80 / USD / 2022.
+### PC intake — lives in digital-os, not in this repo (since 2026-11-30)
+The PC side of getting paper into JAG is the `C:\JAG\_INTAKE` pipeline in the *Laptop Cleaning Up and Reconciliation*
+project (`Claude/digital-os/`). Its scheduled tasks are `JAG-Intake-Watcher` (logon) and `JAG-Intake-Autofile` (every
+15 min); it reads with Gemma 4 E4B in Ollama. Financial data goes to JAG only when Robert runs
+`digital-os/tools/send-to-jag.bat` (`jag_post.py`: dry-run, then asks; JAG sign-in in `config/jag-api.local.env`,
+password asked at run time).
 
-### Local Extraction Script (`scripts/doc-import/`)
-Path 2 local extraction — reads PDFs from local hard drive, Ollama extracts, posts to API. **File never uploaded to cloud.**
-- Build: `npm install && npm run build` in `scripts/doc-import/` (uses local `npx tsc` — global tsc not required)
-- Usage: `node dist/extract.js --type <bank-statement|loan|investment|insurance> --file "C:/JAG Filing/..." [--entity <uuid>] [--account <uuid>] [--dry-run]`
-- Config: `scripts/doc-import/.env.doc-import` — `KC_USERNAME`, `KC_PASSWORD` (never commit), `JAG_API_URL`, `OLLAMA_URL`, `OLLAMA_MODEL`
-- Auth: Keycloak ROPC (password grant) — token cached per run with 30s early-expiry buffer
-- **PDF extraction:** uses `pdf-parse` v1.1.1 — handles FlateDecode-compressed PDFs (e.g. Microsoft Reporting Services output). The old latin1 byte-scan is replaced; raw binary PDFs now decode correctly.
-- **TTCD pre-parser (investment type only):** if the PDF matches the Trinidad & Tobago Central Depository (TTCD/TTSE) statement layout (`Closing Balance:` + `Net Movement:` markers), the script bypasses Ollama entirely and parses all holdings programmatically — 100% accuracy, ~2 seconds. Known TTSE tickers hardcoded in `TTSE_TICKERS` array for clean name splitting (add new tickers there when encountered).
-- **IBKR pre-parser (investment type only, added 2026-06-16, session 14):** if the input file is a CSV export of an Interactive Brokers **Activity Flex Query → Open Positions (Summary)**, the script bypasses Ollama entirely via `parseIbkrPositions()`. Header matching is normalized (case/space/punctuation-insensitive) to tolerate IBKR's varying column-name conventions.
-  - **Required Flex Query field selection** (Performance & Reports → Flex Queries → Create Activity Flex Query → Open Positions, Summary level, output format CSV): Account ID, Symbol, Description, Asset Class, Currency, Quantity, Mark Price, Position Value, Cost Basis Price, Cost Basis Money, Unrealized P/L, Report Date.
-  - **Asset class mapping** (`IBKR_ASSET_CLASS_MAP`): `STK→EQUITY`, `ETF→ETF`, `FUND→MUTUAL_FUND`, `BOND→BOND`, `CASH→CASH_EQUIVALENT`. Any other class (`OPT`, `FUT`, `FOP`, `WAR`, `CFD`, etc.) is skipped with a console warning — derivatives aren't tracked in `fin_investments`.
-  - **Short/closed positions** (`quantity <= 0`) are skipped with a warning.
-  - **FX conversion:** IBKR's `FXRateToBase` converts to the account's own base currency, not TTD, so it's ignored. The script instead calls `GET /finance/fx-rates/:currency/latest` per holding currency and converts `PositionValue`/`FifoPnlUnrealized` into `current_value_ttd`/`unrealised_gain_ttd`. If no TTD rate is on file for that currency, those two fields are left blank — sync first via `POST /finance/fx-rates/sync` or add a manual rate, then backfill via the Investments Update modal.
-  - **Not idempotent across reruns:** like the TTCD path this is a plain `INSERT` via `/finance/investments/import` (`idempotency_key` is accepted by the Zod schema but not enforced against the table) — rerunning the same export creates duplicate rows. Use for point-in-time backfill, not a recurring sync. For ongoing valuation updates on holdings already imported, use the Investments panel Update modal (auto-logs to `fin_investment_valuations`).
-  - Usage: `node dist/extract.js --type investment --file "C:/path/IBKR_OpenPositions.csv" --entity <uuid> [--dry-run]`
-- **Ollama settings:** `num_ctx: 16384` (prevents truncation on longer prompts), timeout 600 s, 2-attempt retry, robust JSON extractor (brace-depth scanner handles prose before/after JSON).
-- **Running KC_PASSWORD at runtime (don't store in file):** `$env:KC_PASSWORD = "xxx"; node dist/extract.js ...`
+**Retired 2026-11-30** — `scripts/ollama-batch/` (nightly 02:00 batch + "Process now" listener, tasks
+`JAG-Ollama-Batch` and `JAG - Batch Listener`), `scripts/stmt-watcher/`, `scripts/doc-import/`, `scripts/paper-inbox/`.
+Full copies (with their `.env` files) in `C:\JAG\_ARCHIVE\retired-code-2026-11-30\JAG-Holdings-full-snapshot.tgz`, plus
+the exported task XML. `JAG - Batch Listener` could not be unregistered without admin rights; it now points at a
+deleted launcher and does nothing. Remove it from an admin PowerShell:
+`Unregister-ScheduledTask -TaskName 'JAG - Batch Listener' -Confirm:$false`.
+
+**VM cron to remove at deploy:** `cleanup-stale-statements.sh` deletes PENDING `fin_bank_statement_jobs` older than
+7 days **and their uploaded files**. Nothing creates PENDING jobs any more, so it has nothing left to do, and it is the
+one script that deletes statement files. Check for PENDING rows (and download their files) before deploying, then
+take it out of the crontab.
+
+### Local DB-backup pull — `scripts/db-backup-pull/pull-backups.ps1`
+Scheduled task `JAG-DB-Backup-Pull`, daily 07:00. Pulls the VM's `/opt/jag/backups/<date>/` (DB dumps, MinIO bucket mirrors, `secrets.tar.gz`) plus the `jag_oracle*` SSH keys to `C:\Users\rober\JAG-DB-Backups\` (90-day retention), then `robocopy /MIR`s that to **`E:\JAG-DB-Backups` only**.
+- **OneDrive mirror removed 2026-12-09** — Robert did not want backups in cloud storage (free 5 GB tier; the folder was ~4.7 GB). Do not re-add it. The OneDrive copy had also carried the private SSH keys and `secrets.tar.gz`.
+- **E: was silently stale 2026-11-15 → 2026-12-09** (drive absent at 07:00, old script only logged a warning and skipped). Caught up manually 2026-12-09. The script now retries 10×30 s, logs `ERROR`, and exits 1 so Task Scheduler's Last Run Result shows it. Check `pull-backups.log` for `ERROR:` lines.
+- Not to be confused with the VM-side backup crons above (`backup-databases.sh`, `backup-minio-buckets.sh`, `backup-secrets.sh`) or the PropertyManager-WeeklyBackup task (a different project).

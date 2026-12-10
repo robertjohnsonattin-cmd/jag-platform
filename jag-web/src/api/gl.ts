@@ -13,6 +13,13 @@ export const glApi = {
     allow_direct_posting?: boolean
   }) => api.post<{ id: string }>('/finance/gl/accounts', data),
 
+  updateAccount: (id: string, data: {
+    account_name?: string
+    description?: string
+    is_active?: boolean
+    allow_direct_posting?: boolean
+  }) => api.patch<GlAccount>(`/finance/gl/accounts/${id}`, data),
+
   createEntry: (data: {
     owner_entity_id: string
     entry_date: string

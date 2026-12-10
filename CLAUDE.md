@@ -23,6 +23,7 @@ context small. Splitting happened 2026-07-27; nothing was deleted, only moved.
 | Build any React component | `docs/rules/frontend.md` (theme tokens, `lib/modules.ts` registry, `localISODate`, phone patterns) |
 | Rethink UX / ease of data entry, or wonder why the shell looks the way it does | `docs/ux-review-2026-10.md` |
 | Change anything in the leasing / tenancy flow, or ask what is known broken in it | `docs/leasing-audit-2026-11.md` (findings 2026-11-24; the §2 bugs were fixed 2026-11-25, the rest is still open) |
+| Restructure how ownership, intake, deadlines or inventory capture work, or build a Planner/goals module | `docs/restructure-proposal-2026-12.md` (proposal for Robert's review 2026-12-26 — NOT approved or built) |
 | Write a new API route | `docs/rules/api-conventions.md` |
 | Touch GPS / trackers / VMS | `docs/rules/vehicles-gps.md` |
 | Touch Lifestyle, Biometrics, medical records, AI coach | `docs/rules/health-medical.md` |
@@ -76,7 +77,7 @@ duplicate or broken work. When in doubt, read the file — it costs one tool cal
 | Auth | Keycloak 26.x (self-hosted), realm: `jag`, client: `jag-api` |
 | Object storage | MinIO (self-hosted) |
 | Frontend | React 18 + TypeScript + Vite + TailwindCSS + React Query + Keycloak JS adapter + react-i18next (en / zh-CN) + Recharts (charts, added session 48) + lucide-react icons + Inter (self-hosted via @fontsource, 2026-10-21) |
-| AI | Ollama on main Windows workstation (NOT Dell Inspiron) |
+| AI | Gemini on the server (`lib/gemini.ts`, `GEMINI_MODEL`); Gemma 4 E4B in Ollama on the main Windows workstation (NOT Dell Inspiron) for PC intake |
 | Observability | Loki + Grafana, 14-day retention, structured JSON logs |
 | Migrations | node-pg-migrate on all five databases |
 
@@ -277,18 +278,20 @@ Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELO
 - **Leasing audit (2026-11-24): everything in its §2 (the 8 live bugs and the smaller items) is fixed and DEPLOYED 2026-11-25** (commit `eed13c7`, pushed; API + frontend, no migration).
   - Tenant-facing rent crons moved to 08:00–09:00 TT on the VM (2026-11-25; `docs/ops-scripts.md`). `rent-arrears-escalation.sh` is installed (`30 9 * * *`).
   - **Expect after deploy:** the morning brief's late count rises, because every unpaid month past due is now LATE. The first escalation run may also queue approvals for months 7–20 days overdue; review them before approving.
-  - **Lease lifecycle (§4.1, Phase A): built and tested 2026-11-25, NOT deployed or committed.** Deploy order: apply migration 067 to production first, then the API + web deploy. Detail: `docs/CHANGELOG.md`.
-  - **One unit status (§4.3, Phase B): built and tested 2026-11-26, NOT deployed or committed.** No migration of its own; deploy it with Phase A. It removes the automatic listing when a move-out checklist is completed.
-  - **Found 2026-11-26, not fixed:** handover `completed_at` is never set (the welcome pack has never sent), and the WhatsApp webhook processes unsigned requests. Detail: `docs/CHANGELOG.md`.
+  - **Lease lifecycle (§4.1, Phase A): built and tested 2026-11-25, committed 2026-11-30 (`c2b150a`, branch `leasing-stages-paper-inbox`), NOT deployed.** Deploy order: apply migration 067 to production first, then the API + web deploy. Detail: `docs/CHANGELOG.md`.
+  - **One unit status (§4.3, Phase B): built and tested 2026-11-26, committed with Phase A, NOT deployed.** No migration of its own; deploy it with Phase A. It removes the automatic listing when a move-out checklist is completed.
+  - **Found 2026-11-26:** handover `completed_at` was never set, so the welcome pack never sent; **fixed 2026-12-09** (Mark complete button, not deployed). **Still open:** the WhatsApp webhook processes unsigned requests. Detail: `docs/CHANGELOG.md`.
   - **Still open:** renewal offers (§3.11), the rent ledger (§4.2), and the rest of §3–§6.
   - **Landlord Business Surcharge Q4 is due 31 Dec 2026.**
   - Detail: `docs/leasing-audit-2026-11.md`
 
-- **Paper Inbox (scan now, file later) — built and tested 2026-11-30, NOT deployed, NOT committed.** Migration jag_family **041** must be applied before the API deploy. Detail + deploy order: `docs/CHANGELOG.md`; routes: `docs/route-map.md` → "Paper Inbox"; PC watcher: `docs/ops-scripts.md`.
+- **Intake consolidation + Paper Inbox — built and tested 2026-11-30, NOT deployed.** Paper Inbox is committed (`683ad10`, branch `leasing-stages-paper-inbox`); the intake consolidation is NOT committed. Paper now comes in two ways only: `C:\JAG\_INTAKE` on the PC (digital-os pipeline, Gemma 4 in Ollama; sends to JAG via `digital-os/tools/jag_post.py`) and Finance → Paper Inbox on the phone/web (Gemini). Migration jag_family **041** must be applied before the API deploy; check for PENDING statement/document jobs first. Detail + deploy order: `docs/CHANGELOG.md`; how it fits: `docs/rules/finance.md` → "How financial paper gets into JAG".
+
+- **Workflow audit 2026-12-09 — 6 broken screens fixed, NOT deployed, NOT committed (frontend only):** Vehicles Maintenance + Compliance tabs (rebuilt to the real API), DragonBridge invoice Issue/Pay, Insurance Mark paid, HR Performance, property document Download, handover Mark complete. Same day: added intercompany **Post / Eliminate** and insurance claim **status + Settle** buttons, NLCB **Expenses** tab, DragonBridge **shipment panel** (status, orders, customs, Clear customs) + quote **Expire**, and a Reconciliations-tab crash fix (all not deployed; two API changes: settled claims can't change status, shipments can't be set CLEARED except via Clear customs). Then the remaining screenless actions: edit/switch-off for NLCB games/scratch games/billers, DragonBridge pricing tiers, GL accounts; JABCO **Schedule** tab (Gantt) + inspection edit; vehicle compliance file upload/view. More API changes: Gantt PATCH scoped to its project, compliance PATCH takes `object_key` (key must belong to the vehicle), SMS broadcast no longer fakes "sent" or uses a placeholder number, `send-lease-signed` no-op removed. Review queue / SMS / WhatsApp buttons deliberately left without screens (reasons in CHANGELOG). Detail: `docs/CHANGELOG.md`.
 
 - **WebAuthn device registration (Brian, Wife)** — PENDING; each needs an in-person browser session at `https://auth.jagcorporate.com/realms/jag/account`; no fingerprint reader required — Windows Hello PIN works on any Windows 10/11 machine
 
-- **Ollama vision** — `DRY_RUN=false` ✓; text-PDF extraction working; scanned PDFs use vision model. **Use `llava` not `llama3.2-vision`** — mllama architecture not supported by Ollama 0.30.8 on this machine (error: unknown model architecture 'mllama'). `.env.ollama-batch` already set to `OLLAMA_MODEL_VISION=llava`. **`llava` is already installed (verified 2026-11-30 via `/api/tags`)** — if scanned PDFs still land with nulls, check the batch's `OLLAMA_URL` rather than pulling again. Until then, scanned docs land in REVIEW with nulls — fill manually in Finance → Documents.
+- **Local AI model** — the only one is **Gemma 4 E4B (`gemma4:e4b`) in Ollama** (since 2026-11-30), used by the digital-os `_INTAKE` pipeline. `llava`, `llama3.2` and `llama3.2-vision` were removed (llava misread a test receipt's total 10×); LM Studio was uninstalled 2026-12-01 (its settings files kept in the 2026-11-30 retired-code archive). Server-side reading is Gemini via `jag-api/src/lib/gemini.ts`.
 
 - **JAG Plantations / JAG Trading** — future phases; placeholder pages exist in frontend
 

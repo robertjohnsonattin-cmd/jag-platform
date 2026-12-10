@@ -8,8 +8,8 @@
 // PATCH /api/v1/dragonbridge/orders/:id/delivery/deliver     — mark DELIVERED
 // GET   /api/v1/dragonbridge/orders/:id/invoices             — list invoices for order
 // POST  /api/v1/dragonbridge/orders/:id/invoices             — generate FINAL or AGENCY_FEE invoice
-// PATCH /api/v1/dragonbridge/invoices/:invoiceId/issue       — DRAFT → ISSUED
-// PATCH /api/v1/dragonbridge/invoices/:invoiceId/pay         — ISSUED → PAID
+// PATCH /api/v1/dragonbridge/orders/invoices/:invoiceId/issue     — DRAFT → ISSUED
+// PATCH /api/v1/dragonbridge/orders/invoices/:invoiceId/pay       — ISSUED → PAID
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';

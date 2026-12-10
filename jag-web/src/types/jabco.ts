@@ -170,6 +170,19 @@ export interface SiteIncident {
   created_at: string
 }
 
+/** A line on the project schedule (Gantt). Not the same as ProjectTask, which is the to-do list. */
+export interface ScheduleTask {
+  id: string
+  task_name: string
+  planned_start: string
+  planned_end: string
+  actual_start: string | null
+  actual_end: string | null
+  predecessor_id: string | null
+  completion_percentage: string | number
+  last_modified_at: string
+}
+
 export interface QualityInspection {
   id: string
   project_id: string

@@ -15,14 +15,14 @@ import type {
   ItemCondition, MovementType,
   StockTakeSummary, StockTakeLine, StockTakeStatus,
   DepreciationSchedule, Vehicle, VehicleServiceLog,
-  WorkOrder, WorkOrderStatus, PMSchedule,
+  WorkOrder, WorkOrderStatus, WorkOrderType, WorkOrderItemType, PMSchedule, PMTriggerType, ComplianceDocType,
   FuelLog, OperatingCost, VehicleTCO,
   ComplianceDoc, VehicleDisposal,
 } from '../types/ims'
 import type { GlAccount } from '../types/gl'
 import type { InsurancePolicy } from '../types/finance'
 import { VEHICLE_OWNER_OPTIONS } from '../types/ims'
-import { ENTITY_NAMES } from '../lib/entities'
+import { ENTITY_NAMES, ttToday } from '../lib/entities'
 
 const ENTITY_OPTIONS = Object.entries(ENTITY_NAMES)
   .filter(([id]) => id !== '00000000-0000-0000-0000-000000000000')
@@ -2216,7 +2216,7 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
   const [showNewWO, setShowNewWO] = useState(false)
   const [showNewPM, setShowNewPM] = useState(false)
   const [expandedWO, setExpandedWO] = useState<string | null>(null)
-  const [woItems, setWoItems] = useState<Record<string, WorkOrder['items']>>({})
+  const [actionErr, setActionErr] = useState('')
 
   const { data: woData, isLoading: woLoading } = useQuery<{ work_orders: WorkOrder[] }>({
     queryKey: ['vms-work-orders', vehicleId],
@@ -2228,35 +2228,75 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
     queryFn: () => imsApi.getPMSchedules(vehicleId),
   })
 
+  // Line items come with the single work order, fetched when a row is opened.
+  const { data: openWO } = useQuery({
+    queryKey: ['vms-work-order', vehicleId, expandedWO],
+    queryFn: () => imsApi.getWorkOrder(vehicleId, expandedWO as string),
+    enabled: !!expandedWO,
+  })
+
+  const refreshWOs = () => {
+    void qc.invalidateQueries({ queryKey: ['vms-work-orders', vehicleId] })
+    void qc.invalidateQueries({ queryKey: ['vms-work-order', vehicleId] })
+    void qc.invalidateQueries({ queryKey: ['vms-tco', vehicleId] })
+  }
+  const refreshPMs = () => void qc.invalidateQueries({ queryKey: ['vms-pm-schedules', vehicleId] })
+  const onFail = (e: Error) => setActionErr(e.message)
+
   const { mutate: updateStatus } = useMutation({
-    mutationFn: ({ woId, status }: { woId: string; status: string }) =>
+    mutationFn: ({ woId, status }: { woId: string; status: WorkOrderStatus }) =>
       imsApi.updateWorkOrderStatus(vehicleId, woId, status),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['vms-work-orders', vehicleId] }),
+    onSuccess: () => { setActionErr(''); refreshWOs() },
+    onError: onFail,
   })
 
-  const { mutate: deletePM } = useMutation({
-    mutationFn: (pmId: string) => imsApi.deletePMSchedule(vehicleId, pmId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['vms-pm-schedules', vehicleId] }),
+  const { mutate: removeItem } = useMutation({
+    mutationFn: ({ woId, itemId }: { woId: string; itemId: string }) =>
+      imsApi.deleteWorkOrderItem(vehicleId, woId, itemId),
+    onSuccess: () => { setActionErr(''); refreshWOs() },
+    onError: onFail,
   })
 
-  const expandWO = async (wo: WorkOrder) => {
-    if (expandedWO === wo.id) { setExpandedWO(null); return }
-    setExpandedWO(wo.id)
-    if (!woItems[wo.id]) {
-      const res = await imsApi.getWorkOrderItems(vehicleId, wo.id)
-      setWoItems(prev => ({ ...prev, [wo.id]: res.items }))
+  const { mutate: markDone } = useMutation({
+    mutationFn: ({ pmId, km }: { pmId: string; km?: number }) =>
+      imsApi.markPMDone(vehicleId, pmId, { last_done_date: ttToday(), last_done_km: km }),
+    onSuccess: () => { setActionErr(''); refreshPMs() },
+    onError: onFail,
+  })
+
+  const { mutate: deactivatePM } = useMutation({
+    mutationFn: (pmId: string) => imsApi.deactivatePMSchedule(vehicleId, pmId),
+    onSuccess: () => { setActionErr(''); refreshPMs() },
+    onError: onFail,
+  })
+
+  const onMarkDone = (pm: PMSchedule) => {
+    let km: number | undefined
+    if (pm.trigger_type === 'MILEAGE') {
+      const answer = window.prompt('Odometer reading now (km)?')
+      if (answer === null) return
+      km = Number(answer.replace(/,/g, ''))
+      if (!Number.isInteger(km) || km < 0) { setActionErr('Enter the odometer as a whole number of km.'); return }
     }
+    markDone({ pmId: pm.id, km })
   }
 
   const wos = woData?.work_orders ?? []
-  const pms = pmData?.pm_schedules ?? []
+  const pms = (pmData?.pm_schedules ?? []).filter(pm => pm.is_active)
 
   const STATUS_FLOW: Record<WorkOrderStatus, WorkOrderStatus | null> = {
     OPEN: 'IN_PROGRESS', IN_PROGRESS: 'COMPLETE', AWAITING_PARTS: 'IN_PROGRESS', COMPLETE: null, CANCELLED: null,
   }
 
+  const pmInterval = (pm: PMSchedule) =>
+    pm.trigger_type === 'DATE'      ? `Every ${pm.interval_days} days`
+    : pm.trigger_type === 'MILEAGE' ? `Every ${Number(pm.interval_km).toLocaleString()} km`
+    : `Every ${pm.interval_hours} engine hours`
+
   return (
     <div className="flex flex-col h-full overflow-y-auto p-4 space-y-5">
+      {actionErr && <p className="px-3 py-2 bg-red-900/40 border border-red-700 rounded text-xs text-red-300">{actionErr}</p>}
+
       {/* Work Orders */}
       <div>
         <div className="flex items-center justify-between mb-3">
@@ -2268,7 +2308,7 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
         </div>
 
         {showNewWO && (
-          <NewWorkOrderForm vehicleId={vehicleId} onClose={() => { setShowNewWO(false); qc.invalidateQueries({ queryKey: ['vms-work-orders', vehicleId] }) }} />
+          <NewWorkOrderForm vehicleId={vehicleId} onClose={() => { setShowNewWO(false); refreshWOs() }} />
         )}
 
         {woLoading && <p className="text-slate-400 text-sm">Loading…</p>}
@@ -2277,21 +2317,23 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
         <div className="space-y-2">
           {wos.map(wo => {
             const nextStatus = STATUS_FLOW[wo.status]
-            const labour = parseFloat(wo.total_labour_cost ?? '0')
-            const parts  = parseFloat(wo.total_parts_cost  ?? '0')
+            const total = Number(wo.total_cost_ttd ?? 0)
+            const open = expandedWO === wo.id
+            const items = open && openWO?.id === wo.id ? openWO.items : []
+            const editable = wo.status !== 'COMPLETE' && wo.status !== 'CANCELLED'
             return (
               <div key={wo.id} className="bg-slate-700/50 rounded-lg border border-slate-700 overflow-hidden">
-                <div className="flex items-start gap-3 p-3 cursor-pointer" onClick={() => expandWO(wo)}>
+                <div className="flex items-start gap-3 p-3 cursor-pointer" onClick={() => setExpandedWO(open ? null : wo.id)}>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-white font-mono text-xs font-medium">{wo.wo_number}</span>
-                      <span className="text-slate-400 text-xs">{wo.wo_type.replace('_', ' ')}</span>
+                      <span className="text-slate-400 text-xs">{wo.wo_type}</span>
                       <span className={`px-1.5 py-0.5 rounded text-xs ${WO_STATUS_STYLES[wo.status]}`}>{wo.status.replace('_', ' ')}</span>
                     </div>
                     <p className="text-slate-300 text-sm mt-1 truncate">{wo.description}</p>
                     <p className="text-slate-500 text-xs mt-0.5">
-                      {fmtDate(wo.opened_date)}{wo.workshop_name ? ` · ${wo.workshop_name}` : ''}
-                      {(labour + parts) > 0 ? ` · ${fmtTTDv(String(labour + parts))}` : ''}
+                      {(wo.scheduled_date ? fmtDateOnly(wo.scheduled_date) : fmtDate(wo.created_at))}{wo.vendor_name ? ` · ${wo.vendor_name}` : ''}
+                      {total > 0 ? ` · ${fmtTTDv(total)}` : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
@@ -2301,18 +2343,26 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
                         → {nextStatus.replace('_', ' ')}
                       </button>
                     )}
-                    <span className="text-slate-500 text-lg">{expandedWO === wo.id ? '▲' : '▼'}</span>
+                    {wo.status === 'IN_PROGRESS' && (
+                      <button onClick={e => { e.stopPropagation(); updateStatus({ woId: wo.id, status: 'AWAITING_PARTS' }) }}
+                        className="px-2 py-1 text-xs bg-slate-600 hover:bg-orange-700 text-slate-300 hover:text-white rounded transition-colors whitespace-nowrap">
+                        Awaiting parts
+                      </button>
+                    )}
+                    {editable && (
+                      <button onClick={e => { e.stopPropagation(); if (confirm('Cancel this work order?')) updateStatus({ woId: wo.id, status: 'CANCELLED' }) }}
+                        className="px-2 py-1 text-xs text-slate-500 hover:text-red-400 transition-colors" title="Cancel work order">
+                        ✕
+                      </button>
+                    )}
+                    <span className="text-slate-500 text-lg">{open ? '▲' : '▼'}</span>
                   </div>
                 </div>
 
-                {expandedWO === wo.id && (
+                {open && (
                   <div className="border-t border-slate-700 p-3">
-                    <AddLineItemForm vehicleId={vehicleId} woId={wo.id}
-                      onAdded={() => {
-                        imsApi.getWorkOrderItems(vehicleId, wo.id).then(r => setWoItems(p => ({ ...p, [wo.id]: r.items })))
-                        qc.invalidateQueries({ queryKey: ['vms-work-orders', vehicleId] })
-                      }} />
-                    {(woItems[wo.id] ?? []).length > 0 && (
+                    {editable && <AddLineItemForm vehicleId={vehicleId} woId={wo.id} onAdded={refreshWOs} />}
+                    {items.length > 0 && (
                       <div className="overflow-x-auto">
                       <table className="w-full text-xs mt-3">
                         <thead>
@@ -2322,16 +2372,23 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
                             <th className="text-right py-1">Qty</th>
                             <th className="text-right py-1">Unit</th>
                             <th className="text-right py-1">Total</th>
+                            {editable && <th />}
                           </tr>
                         </thead>
                         <tbody>
-                          {(woItems[wo.id] ?? []).map(item => (
+                          {items.map(item => (
                             <tr key={item.id} className="border-b border-slate-700/40">
                               <td className="py-1.5 text-slate-400">{item.item_type}</td>
                               <td className="py-1.5 text-slate-300">{item.description}</td>
-                              <td className="py-1.5 text-right text-slate-300">{item.quantity}</td>
-                              <td className="py-1.5 text-right text-slate-300">{fmtTTDv(item.unit_cost)}</td>
-                              <td className="py-1.5 text-right text-white font-medium">{fmtTTDv(item.line_total)}</td>
+                              <td className="py-1.5 text-right text-slate-300">{Number(item.qty)}</td>
+                              <td className="py-1.5 text-right text-slate-300">{fmtTTDv(item.unit_cost_ttd)}</td>
+                              <td className="py-1.5 text-right text-white font-medium">{fmtTTDv(item.total_ttd)}</td>
+                              {editable && (
+                                <td className="py-1.5 text-right">
+                                  <button onClick={() => removeItem({ woId: wo.id, itemId: item.id })}
+                                    className="text-slate-600 hover:text-red-400" title="Remove line">×</button>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -2358,7 +2415,7 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
         </div>
 
         {showNewPM && (
-          <NewPMForm vehicleId={vehicleId} onClose={() => { setShowNewPM(false); qc.invalidateQueries({ queryKey: ['vms-pm-schedules', vehicleId] }) }} />
+          <NewPMForm vehicleId={vehicleId} onClose={() => { setShowNewPM(false); refreshPMs() }} />
         )}
 
         {pmLoading && <p className="text-slate-400 text-sm">Loading…</p>}
@@ -2366,21 +2423,25 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
 
         <div className="space-y-2">
           {pms.map(pm => {
-            const isDue = pm.next_due_date && new Date(pm.next_due_date + 'T00:00:00').getTime() <= Date.now() + 7 * 86400000
+            const isDue = pm.is_overdue || (pm.next_due_date != null && new Date(pm.next_due_date + 'T00:00:00').getTime() <= Date.now() + 7 * 86400000)
             return (
               <div key={pm.id} className={`flex items-center gap-3 p-3 rounded-lg border ${isDue ? 'bg-yellow-900/20 border-yellow-700' : 'bg-slate-700/40 border-slate-700'}`}>
                 <div className="flex-1 min-w-0">
-                  <p className="text-white text-sm font-medium">{pm.task_name}</p>
+                  <p className="text-white text-sm font-medium">{pm.schedule_name}</p>
                   <p className="text-slate-400 text-xs">
-                    Every {pm.interval_value} {pm.interval_type}
-                    {pm.last_done_date ? ` · Last: ${fmtDate(pm.last_done_date)}` : ''}
-                    {pm.next_due_date ? ` · Due: ${fmtDate(pm.next_due_date)}` : ''}
-                    {pm.next_due_km   ? ` · At: ${pm.next_due_km.toLocaleString()} km` : ''}
+                    {pmInterval(pm)}
+                    {pm.last_done_date ? ` · Last: ${fmtDateOnly(pm.last_done_date)}` : ''}
+                    {pm.next_due_date ? ` · Due: ${fmtDateOnly(pm.next_due_date)}` : ''}
+                    {pm.next_due_km != null ? ` · At: ${pm.next_due_km.toLocaleString()} km` : ''}
                   </p>
                 </div>
-                <button onClick={() => deletePM(pm.id)}
+                <button onClick={() => onMarkDone(pm)}
+                  className="px-2 py-1 text-xs bg-slate-600 hover:bg-green-700 text-slate-300 hover:text-white rounded transition-colors whitespace-nowrap">
+                  ✓ Done today
+                </button>
+                <button onClick={() => { if (confirm(`Stop tracking "${pm.schedule_name}"?`)) deactivatePM(pm.id) }}
                   className="text-slate-600 hover:text-red-400 transition-colors text-lg leading-none"
-                  title="Remove">×</button>
+                  title="Stop tracking">×</button>
               </div>
             )
           })}
@@ -2391,7 +2452,7 @@ function VehicleMaintenanceTab({ vehicleId }: { vehicleId: string }) {
 }
 
 function NewWorkOrderForm({ vehicleId, onClose }: { vehicleId: string; onClose: () => void }) {
-  const [form, setForm] = useState({ wo_type: 'CORRECTIVE', description: '', opened_date: new Date().toISOString().slice(0, 10), workshop_name: '', mechanic_name: '' })
+  const [form, setForm] = useState({ wo_type: 'CORRECTIVE' as WorkOrderType, description: '', scheduled_date: ttToday(), vendor_name: '', odometer_at_service: '' })
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
@@ -2401,8 +2462,10 @@ function NewWorkOrderForm({ vehicleId, onClose }: { vehicleId: string; onClose: 
     setSaving(true); setErr('')
     try {
       await imsApi.createWorkOrder(vehicleId, {
-        wo_type: form.wo_type, description: form.description.trim(), opened_date: form.opened_date,
-        workshop_name: form.workshop_name || undefined, mechanic_name: form.mechanic_name || undefined,
+        wo_type: form.wo_type, description: form.description.trim(),
+        scheduled_date: form.scheduled_date || undefined,
+        vendor_name: form.vendor_name.trim() || undefined,
+        odometer_at_service: form.odometer_at_service ? Math.round(Number(form.odometer_at_service)) : undefined,
       })
       onClose()
     } catch (e) { setErr((e as Error).message); setSaving(false) }
@@ -2412,16 +2475,16 @@ function NewWorkOrderForm({ vehicleId, onClose }: { vehicleId: string; onClose: 
     <div className="bg-slate-800 border border-slate-600 rounded-lg p-3 mb-3 space-y-2">
       <div className="flex gap-2">
         <select value={form.wo_type} onChange={set('wo_type')} className={cls}>
-          {(['CORRECTIVE','PREVENTIVE','INSPECTION','BODYWORK','OTHER'] as const).map(opt => (
+          {(['CORRECTIVE', 'PREVENTIVE', 'EMERGENCY'] as const).map(opt => (
             <option key={opt} value={opt}>{opt}</option>
           ))}
         </select>
-        <input type="date" value={form.opened_date} onChange={set('opened_date')} className={cls} />
+        <input type="date" value={form.scheduled_date} onChange={set('scheduled_date')} className={cls} title="Date" />
       </div>
       <input value={form.description} onChange={set('description')} className={cls} placeholder="Work description *" />
       <div className="flex gap-2">
-        <input value={form.workshop_name} onChange={set('workshop_name')} className={cls} placeholder="Workshop (optional)" />
-        <input value={form.mechanic_name} onChange={set('mechanic_name')} className={cls} placeholder="Mechanic (optional)" />
+        <input value={form.vendor_name} onChange={set('vendor_name')} className={cls} placeholder="Workshop / mechanic (optional)" />
+        <input type="number" min="0" value={form.odometer_at_service} onChange={set('odometer_at_service')} className={cls} placeholder="Odometer km (optional)" />
       </div>
       {err && <p className="text-red-400 text-xs">{err}</p>}
       <div className="flex gap-2">
@@ -2433,21 +2496,24 @@ function NewWorkOrderForm({ vehicleId, onClose }: { vehicleId: string; onClose: 
 }
 
 function AddLineItemForm({ vehicleId, woId, onAdded }: { vehicleId: string; woId: string; onAdded: () => void }) {
+  const blank = { item_type: 'PARTS' as WorkOrderItemType, description: '', qty: '1', unit_cost_ttd: '' }
   const [show, setShow] = useState(false)
-  const [form, setForm] = useState({ item_type: 'PART', description: '', quantity: '1', unit_cost: '' })
+  const [form, setForm] = useState(blank)
   const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
 
   const submit = async () => {
-    if (!form.description.trim() || !form.unit_cost) return
-    setSaving(true)
+    if (!form.description.trim() || !form.unit_cost_ttd) return
+    setSaving(true); setErr('')
     try {
       await imsApi.addWorkOrderItem(vehicleId, woId, {
         item_type: form.item_type, description: form.description.trim(),
-        quantity: Number(form.quantity), unit_cost: Number(form.unit_cost),
+        qty: Number(form.qty) || 1, unit_cost_ttd: Number(form.unit_cost_ttd),
       })
-      onAdded(); setShow(false); setForm({ item_type: 'PART', description: '', quantity: '1', unit_cost: '' })
-    } finally { setSaving(false) }
+      onAdded(); setShow(false); setForm(blank)
+    } catch (e) { setErr((e as Error).message) }
+    finally { setSaving(false) }
   }
 
   if (!show) return <button onClick={() => setShow(true)} className="text-xs text-orange-400 hover:text-orange-300">+ Add line item</button>
@@ -2455,43 +2521,62 @@ function AddLineItemForm({ vehicleId, woId, onAdded }: { vehicleId: string; woId
     <div className="bg-slate-800 border border-slate-600 rounded p-2 space-y-2">
       <div className="flex gap-2">
         <select value={form.item_type} onChange={set('item_type')} className="bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white">
-          {(['PART','LABOUR','CONSUMABLE','SUBLET'] as const).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+          {(['PARTS', 'LABOUR', 'MISC'] as const).map(opt => <option key={opt} value={opt}>{opt}</option>)}
         </select>
         <input value={form.description} onChange={set('description')} className="flex-1 bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white" placeholder="Description *" />
-        <input type="number" min="0.01" step="0.01" value={form.quantity} onChange={set('quantity')} className="w-16 bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white" placeholder="Qty" />
-        <input type="number" min="0" step="0.01" value={form.unit_cost} onChange={set('unit_cost')} className="w-24 bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white" placeholder="Unit cost" />
-        <button onClick={submit} disabled={saving || !form.description || !form.unit_cost}
+        <input type="number" min="0.001" step="0.001" value={form.qty} onChange={set('qty')} className="w-16 bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white" placeholder="Qty" />
+        <input type="number" min="0" step="0.01" value={form.unit_cost_ttd} onChange={set('unit_cost_ttd')} className="w-24 bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white" placeholder="Unit cost TTD" />
+        <button onClick={submit} disabled={saving || !form.description || !form.unit_cost_ttd}
           className="px-2 py-1 text-xs bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded">{saving ? '…' : 'Add'}</button>
         <button onClick={() => setShow(false)} className="text-slate-500 hover:text-white text-xs">×</button>
       </div>
+      {err && <p className="text-red-400 text-xs">{err}</p>}
     </div>
   )
 }
 
 function NewPMForm({ vehicleId, onClose }: { vehicleId: string; onClose: () => void }) {
-  const [form, setForm] = useState({ task_name: '', interval_type: 'DAYS', interval_value: '90', notes: '' })
+  const [form, setForm] = useState({ schedule_name: '', trigger_type: 'DATE' as PMTriggerType, interval: '90', last_done_date: '', notes: '' })
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
+  const UNIT: Record<PMTriggerType, string> = { DATE: 'days', MILEAGE: 'km', ENGINE_HOURS: 'engine hours' }
 
   const submit = async () => {
-    if (!form.task_name.trim()) { setErr('Task name required.'); return }
+    if (!form.schedule_name.trim()) { setErr('Task name required.'); return }
+    const n = Number(form.interval)
+    if (!(n > 0)) { setErr('Interval must be more than 0.'); return }
     setSaving(true); setErr('')
     try {
-      await imsApi.createPMSchedule(vehicleId, { task_name: form.task_name.trim(), interval_type: form.interval_type, interval_value: Number(form.interval_value), notes: form.notes || undefined })
+      await imsApi.createPMSchedule(vehicleId, {
+        schedule_name: form.schedule_name.trim(),
+        trigger_type: form.trigger_type,
+        interval_days:  form.trigger_type === 'DATE'         ? Math.round(n) : undefined,
+        interval_km:    form.trigger_type === 'MILEAGE'      ? Math.round(n) : undefined,
+        interval_hours: form.trigger_type === 'ENGINE_HOURS' ? n : undefined,
+        last_done_date: form.last_done_date || undefined,
+        notes: form.notes.trim() || undefined,
+      })
       onClose()
     } catch (e) { setErr((e as Error).message); setSaving(false) }
   }
 
   return (
     <div className="bg-slate-800 border border-slate-600 rounded-lg p-3 mb-3 space-y-2">
-      <input value={form.task_name} onChange={set('task_name')} className={cls} placeholder="Task name e.g. Oil Change *" />
-      <div className="flex gap-2">
-        <input type="number" min="1" value={form.interval_value} onChange={set('interval_value')} className="w-24 bg-slate-700 border border-slate-600 rounded px-2 py-1.5 text-sm text-white" placeholder="90" />
-        <select value={form.interval_type} onChange={set('interval_type')} className={cls}>
-          {(['DAYS','KM','HOURS'] as const).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+      <input value={form.schedule_name} onChange={set('schedule_name')} className={cls} placeholder="Task name e.g. Oil Change *" />
+      <div className="flex gap-2 items-center">
+        <span className="text-xs text-slate-400">Every</span>
+        <input type="number" min="1" value={form.interval} onChange={set('interval')} className="w-24 bg-slate-700 border border-slate-600 rounded px-2 py-1.5 text-sm text-white" />
+        <select value={form.trigger_type} onChange={set('trigger_type')} className={cls}>
+          {(['DATE', 'MILEAGE', 'ENGINE_HOURS'] as const).map(opt => <option key={opt} value={opt}>{UNIT[opt]}</option>)}
         </select>
       </div>
+      {form.trigger_type === 'DATE' && (
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">Last done (optional; sets the first due date)</label>
+          <input type="date" value={form.last_done_date} onChange={set('last_done_date')} className={cls} />
+        </div>
+      )}
       {err && <p className="text-red-400 text-xs">{err}</p>}
       <div className="flex gap-2">
         <button onClick={submit} disabled={saving} className="px-3 py-1.5 text-xs bg-slate-600 hover:bg-slate-500 disabled:opacity-50 text-white rounded">{saving ? 'Saving…' : 'Add Task'}</button>
@@ -2736,7 +2821,7 @@ function NewOperatingCostForm({ vehicleId, onClose }: { vehicleId: string; onClo
         <div>
           <label className="block text-xs text-slate-400 mb-1">Type *</label>
           <select value={form.cost_type} onChange={set('cost_type')} className={cls}>
-            {(['TOLL','PARKING','CLEANING','ACCESSORIES','ADMIN','OTHER'] as const).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+            {(['TOLL','PARKING','WASH','TYRE','INSPECTION_FEE','REGISTRATION_FEE','INSURANCE_PREMIUM','MISC'] as const).map(opt => <option key={opt} value={opt}>{opt.replace(/_/g, ' ')}</option>)}
           </select>
         </div>
         <div><label className="block text-xs text-slate-400 mb-1">Amount (TTD) *</label><input type="number" min="0.01" step="0.01" value={form.amount_ttd} onChange={set('amount_ttd')} className={cls} /></div>
@@ -2754,10 +2839,10 @@ function NewOperatingCostForm({ vehicleId, onClose }: { vehicleId: string; onClo
 
 // ── VMS: Compliance Tab ───────────────────────────────────────────────────────
 
-const COMPLIANCE_DOC_LABELS: Record<string, string> = {
-  MOT: 'MOT / Inspection', ROADWORTHY: 'Roadworthy', FIRE_EXTINGUISHER: 'Fire Extinguisher',
-  FIRST_AID: 'First Aid Kit', THIRD_PARTY_CERT: 'Third Party Cert', DRIVER_LICENSE_COPY: 'Driver License Copy',
-  ROAD_LICENCE: 'Road Licence', OTHER: 'Other',
+const COMPLIANCE_DOC_LABELS: Record<ComplianceDocType, string> = {
+  CERTIFICATE_OF_FITNESS: 'Certificate of Fitness', INSURANCE_CERTIFICATE: 'Insurance Certificate',
+  ROAD_TAX: 'Road Tax', CUSTOMS_RELEASE: 'Customs Release', IMPORT_PERMIT: 'Import Permit',
+  TITLE: 'Title / Ownership', TYRE_CERT: 'Tyre Certificate', OTHER: 'Other',
 }
 
 function VehicleComplianceTab({ vehicleId }: { vehicleId: string }) {
@@ -2775,19 +2860,40 @@ function VehicleComplianceTab({ vehicleId }: { vehicleId: string }) {
   })
 
   const docs = data?.compliance_docs ?? []
-  const expiredDocs  = docs.filter(d => d.is_expired)
-  const expiringSoon = docs.filter(d => !d.is_expired && d.is_expiring_soon)
+  const expiredDocs  = docs.filter(d => d.expiry_status === 'EXPIRED')
+  const expiringSoon = docs.filter(d => d.expiry_status === 'EXPIRING_SOON')
+  const label = (d: ComplianceDoc) => d.title || COMPLIANCE_DOC_LABELS[d.doc_type] || d.doc_type
+
+  const [busyDoc, setBusyDoc] = useState<string | null>(null)
+  async function viewFile(doc: ComplianceDoc) {
+    // Open the tab on the click itself so the popup blocker allows it.
+    const w = window.open('', '_blank')
+    try {
+      const { download_url } = await imsApi.getComplianceDownloadUrl(vehicleId, doc.id)
+      if (w) w.location.replace(download_url)
+      else window.location.assign(download_url)
+    } catch (e) { w?.close(); alert((e as Error).message) }
+  }
+  async function attachFile(doc: ComplianceDoc, file: File) {
+    if (file.size > COMPLIANCE_MAX_BYTES) { alert('That file is over 15 MB.'); return }
+    setBusyDoc(doc.id)
+    try {
+      const key = await imsApi.uploadComplianceFile(vehicleId, file)
+      await imsApi.attachComplianceFile(vehicleId, doc.id, key)
+      qc.invalidateQueries({ queryKey: ['vms-compliance', vehicleId] })
+    } catch (e) { alert((e as Error).message) } finally { setBusyDoc(null) }
+  }
 
   return (
     <div className="flex flex-col h-full overflow-y-auto p-4 space-y-4">
       {expiredDocs.length > 0 && (
         <div className="px-3 py-2 bg-red-900/40 border border-red-700 rounded text-sm text-red-300">
-          Expired: {expiredDocs.map(d => COMPLIANCE_DOC_LABELS[d.doc_type] ?? d.doc_type).join(', ')}
+          Expired: {expiredDocs.map(label).join(', ')}
         </div>
       )}
       {expiringSoon.length > 0 && (
         <div className="px-3 py-2 bg-orange-900/40 border border-orange-700 rounded text-sm text-orange-300">
-          Expiring soon: {expiringSoon.map(d => COMPLIANCE_DOC_LABELS[d.doc_type] ?? d.doc_type).join(', ')}
+          Expiring soon: {expiringSoon.map(label).join(', ')}
         </div>
       )}
 
@@ -2808,20 +2914,30 @@ function VehicleComplianceTab({ vehicleId }: { vehicleId: string }) {
 
       <div className="space-y-2">
         {docs.map(doc => (
-          <div key={doc.id} className={`flex items-center gap-3 p-3 rounded-lg border ${doc.is_expired ? 'bg-red-900/20 border-red-700' : doc.is_expiring_soon ? 'bg-orange-900/20 border-orange-700' : 'bg-slate-700/40 border-slate-700'}`}>
+          <div key={doc.id} className={`flex items-center gap-3 p-3 rounded-lg border ${doc.expiry_status === 'EXPIRED' ? 'bg-red-900/20 border-red-700' : doc.expiry_status === 'EXPIRING_SOON' ? 'bg-orange-900/20 border-orange-700' : 'bg-slate-700/40 border-slate-700'}`}>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
-                <span className="text-white text-sm font-medium">{COMPLIANCE_DOC_LABELS[doc.doc_type] ?? doc.doc_type}</span>
-                {doc.is_expired       && <span className="px-1.5 py-0.5 rounded bg-red-800 text-red-300 text-xs">EXPIRED</span>}
-                {doc.is_expiring_soon && !doc.is_expired && <span className="px-1.5 py-0.5 rounded bg-orange-800 text-orange-300 text-xs">SOON</span>}
+                <span className="text-white text-sm font-medium">{label(doc)}</span>
+                {doc.title && doc.title !== COMPLIANCE_DOC_LABELS[doc.doc_type] && <span className="text-slate-500 text-xs">{COMPLIANCE_DOC_LABELS[doc.doc_type] ?? doc.doc_type}</span>}
+                {doc.expiry_status === 'EXPIRED'       && <span className="px-1.5 py-0.5 rounded bg-red-800 text-red-300 text-xs">EXPIRED</span>}
+                {doc.expiry_status === 'EXPIRING_SOON' && <span className="px-1.5 py-0.5 rounded bg-orange-800 text-orange-300 text-xs">SOON</span>}
               </div>
               <p className="text-slate-400 text-xs mt-0.5">
                 {doc.doc_number ? `#${doc.doc_number}` : ''}
-                {doc.issued_by  ? ` · ${doc.issued_by}` : ''}
-                {doc.expiry_date ? ` · Exp: ${fmtDate(doc.expiry_date)}` : ''}
+                {doc.issuing_authority ? ` · ${doc.issuing_authority}` : ''}
+                {doc.expiry_date ? ` · Exp: ${fmtDateOnly(doc.expiry_date)}` : ''}
               </p>
             </div>
-            <button onClick={() => delDoc(doc.id)} className="text-slate-600 hover:text-red-400 transition-colors text-lg leading-none">×</button>
+            {doc.has_file && (
+              <button onClick={() => viewFile(doc)} className="text-xs text-orange-300 hover:text-orange-200">View file</button>
+            )}
+            <label className={`text-xs cursor-pointer ${busyDoc === doc.id ? 'text-slate-500' : 'text-slate-400 hover:text-white'}`}
+              title={doc.has_file ? 'Upload a newer scan (the old one is kept in storage)' : 'Attach the scanned document'}>
+              {busyDoc === doc.id ? 'Uploading…' : doc.has_file ? 'Replace' : 'Attach file'}
+              <input type="file" accept={COMPLIANCE_ACCEPT} className="hidden" disabled={busyDoc === doc.id}
+                onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void attachFile(doc, f) }} />
+            </label>
+            <button onClick={() => { if (confirm(`Delete "${label(doc)}"?${doc.has_file ? ' Its attached file is deleted too.' : ''}`)) delDoc(doc.id) }} className="text-slate-600 hover:text-red-400 transition-colors text-lg leading-none">×</button>
           </div>
         ))}
       </div>
@@ -2829,19 +2945,31 @@ function VehicleComplianceTab({ vehicleId }: { vehicleId: string }) {
   )
 }
 
+const COMPLIANCE_ACCEPT = 'application/pdf,image/jpeg,image/png,image/webp,image/heic'
+const COMPLIANCE_MAX_BYTES = 15 * 1024 * 1024
+
 function NewComplianceDocForm({ vehicleId, onClose }: { vehicleId: string; onClose: () => void }) {
-  const [form, setForm] = useState({ doc_type: 'ROAD_LICENCE', doc_number: '', issued_by: '', issue_date: '', expiry_date: '', notes: '' })
+  const [form, setForm] = useState({ doc_type: 'CERTIFICATE_OF_FITNESS' as ComplianceDocType, title: '', doc_number: '', issuing_authority: '', issue_date: '', expiry_date: '', notes: '' })
+  const [file, setFile] = useState<File | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
 
   const submit = async () => {
+    if (file && file.size > COMPLIANCE_MAX_BYTES) { setErr('That file is over 15 MB.'); return }
     setSaving(true); setErr('')
     try {
+      // Upload first: if it fails, no record is created without its file.
+      const object_key = file ? await imsApi.uploadComplianceFile(vehicleId, file) : undefined
       await imsApi.createComplianceDoc(vehicleId, {
-        doc_type: form.doc_type, doc_number: form.doc_number || undefined,
-        issued_by: form.issued_by || undefined, issue_date: form.issue_date || undefined,
-        expiry_date: form.expiry_date || undefined, notes: form.notes || undefined,
+        object_key,
+        doc_type: form.doc_type,
+        title: form.title.trim() || COMPLIANCE_DOC_LABELS[form.doc_type],
+        doc_number: form.doc_number || undefined,
+        issuing_authority: form.issuing_authority || undefined,
+        issue_date: form.issue_date || undefined,
+        expiry_date: form.expiry_date || undefined,
+        notes: form.notes || undefined,
       })
       onClose()
     } catch (e) { setErr((e as Error).message); setSaving(false) }
@@ -2850,16 +2978,22 @@ function NewComplianceDocForm({ vehicleId, onClose }: { vehicleId: string; onClo
   return (
     <div className="bg-slate-800 border border-slate-600 rounded-lg p-3 space-y-2">
       <div className="grid grid-cols-2 gap-2">
-        <div className="col-span-2">
+        <div>
           <label className="block text-xs text-slate-400 mb-1">Document Type *</label>
           <select value={form.doc_type} onChange={set('doc_type')} className={cls}>
-            {Object.entries(COMPLIANCE_DOC_LABELS).map(([val, label]) => <option key={val} value={val}>{label}</option>)}
+            {(Object.entries(COMPLIANCE_DOC_LABELS) as [ComplianceDocType, string][]).map(([val, l]) => <option key={val} value={val}>{l}</option>)}
           </select>
         </div>
+        <div><label className="block text-xs text-slate-400 mb-1">Title</label><input value={form.title} onChange={set('title')} className={cls} placeholder={COMPLIANCE_DOC_LABELS[form.doc_type]} /></div>
         <div><label className="block text-xs text-slate-400 mb-1">Doc Number</label><input value={form.doc_number} onChange={set('doc_number')} className={cls} /></div>
-        <div><label className="block text-xs text-slate-400 mb-1">Issued By</label><input value={form.issued_by} onChange={set('issued_by')} className={cls} /></div>
+        <div><label className="block text-xs text-slate-400 mb-1">Issued By</label><input value={form.issuing_authority} onChange={set('issuing_authority')} className={cls} /></div>
         <div><label className="block text-xs text-slate-400 mb-1">Issue Date</label><input type="date" value={form.issue_date} onChange={set('issue_date')} className={cls} /></div>
         <div><label className="block text-xs text-slate-400 mb-1">Expiry Date</label><input type="date" value={form.expiry_date} onChange={set('expiry_date')} className={cls} /></div>
+        <div className="col-span-2">
+          <label className="block text-xs text-slate-400 mb-1">Scanned document (PDF or photo, optional)</label>
+          <input type="file" accept={COMPLIANCE_ACCEPT} onChange={e => setFile(e.target.files?.[0] ?? null)}
+            className="block w-full text-xs text-slate-300 file:mr-3 file:px-3 file:py-1 file:rounded file:border-0 file:bg-slate-600 file:text-slate-100" />
+        </div>
       </div>
       {err && <p className="text-red-400 text-xs">{err}</p>}
       <div className="flex gap-2">

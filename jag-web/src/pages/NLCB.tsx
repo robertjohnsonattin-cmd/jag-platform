@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { nlcbApi } from '../api/nlcb'
-import type { SessionSummary, Settlement, NLCBGame, NLCBScratchGame, NLCBBiller } from '../api/nlcb'
+import type { SessionSummary, Settlement, NLCBGame, NLCBScratchGame, NLCBBiller, NLCBExpense, NLCBExpenseCategory } from '../api/nlcb'
+import { ttToday } from '../lib/entities'
+import EditableRefTable from '../components/ui/EditableRefTable'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -791,6 +793,11 @@ function GamesTab() {
     mutationFn: () => nlcbApi.createGame({ name: form.name, draw_frequency: form.draw_frequency, commission_rate: Number(form.commission_rate) }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['nlcb-games'] }); setForm({ name: '', draw_frequency: '', commission_rate: '' }); setAdding(false) },
   })
+  const update = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Parameters<typeof nlcbApi.updateGame>[1] }) => nlcbApi.updateGame(id, patch),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['nlcb-games'] }),
+    onError: () => alert(t('refTable.saveFailed')),
+  })
 
   return (
     <div className="flex flex-col h-full">
@@ -812,21 +819,13 @@ function GamesTab() {
       <div className="flex-1 overflow-y-auto">
         {isLoading && <div className="flex items-center justify-center h-32 text-slate-400 text-sm">{t('common.loading')}</div>}
         <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-slate-400 text-xs uppercase tracking-wide border-b border-slate-700 sticky top-0 bg-slate-800">
-            <tr>{[t('common.name'), t('nlcb.colFrequency'), t('nlcb.colCommission'), t('common.status')].map(h => <th key={h} className="px-4 py-2.5 text-left font-medium">{h}</th>)}</tr>
-          </thead>
-          <tbody>
-            {games.map((g: NLCBGame) => (
-              <tr key={g.id} className="border-b border-slate-700/50">
-                <td className="px-4 py-3 text-white font-medium">{g.name}</td>
-                <td className="px-4 py-3 text-slate-400">{g.draw_frequency}</td>
-                <td className="px-4 py-3 text-green-400">{g.commission_rate}%</td>
-                <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs ${g.is_active ? 'bg-green-900/40 text-green-300' : 'bg-slate-700 text-slate-400'}`}>{g.is_active ? t('nlcb.active') : t('nlcb.inactive')}</span></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <EditableRefTable<NLCBGame> rows={games} saving={update.isPending}
+          onSave={(id, patch) => update.mutate({ id, patch })}
+          columns={[
+            { key: 'name', label: t('common.name'), type: 'text', render: g => <span className="text-white font-medium">{g.name}</span> },
+            { key: 'draw_frequency', label: t('nlcb.colFrequency'), type: 'text', render: g => <span className="text-slate-400">{g.draw_frequency}</span> },
+            { key: 'commission_rate', label: t('nlcb.colCommission'), type: 'number', step: '0.1', min: '0', max: '100', render: g => <span className="text-green-400">{Number(g.commission_rate)}%</span> },
+          ]} />
         </div>
       </div>
     </div>
@@ -843,6 +842,11 @@ function ScratchGamesTab() {
   const { mutate, isPending } = useMutation({
     mutationFn: () => nlcbApi.createScratchGame({ name: form.name, denomination: Number(form.denomination), commission_rate: Number(form.commission_rate) }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['nlcb-scratch-games'] }); setForm({ name: '', denomination: '', commission_rate: '' }); setAdding(false) },
+  })
+  const update = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Parameters<typeof nlcbApi.updateScratchGame>[1] }) => nlcbApi.updateScratchGame(id, patch),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['nlcb-scratch-games'] }),
+    onError: () => alert(t('refTable.saveFailed')),
   })
 
   return (
@@ -865,21 +869,13 @@ function ScratchGamesTab() {
       <div className="flex-1 overflow-y-auto">
         {isLoading && <div className="flex items-center justify-center h-32 text-slate-400 text-sm">{t('common.loading')}</div>}
         <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-slate-400 text-xs uppercase tracking-wide border-b border-slate-700 sticky top-0 bg-slate-800">
-            <tr>{[t('common.name'), t('nlcb.denominationLabel'), t('nlcb.colCommission'), t('common.status')].map(h => <th key={h} className="px-4 py-2.5 text-left font-medium">{h}</th>)}</tr>
-          </thead>
-          <tbody>
-            {games.map((g: NLCBScratchGame) => (
-              <tr key={g.id} className="border-b border-slate-700/50">
-                <td className="px-4 py-3 text-white font-medium">{g.name}</td>
-                <td className="px-4 py-3 text-orange-300">${g.denomination}</td>
-                <td className="px-4 py-3 text-green-400">{g.commission_rate}%</td>
-                <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs ${g.is_active ? 'bg-green-900/40 text-green-300' : 'bg-slate-700 text-slate-400'}`}>{g.is_active ? t('nlcb.active') : t('nlcb.inactive')}</span></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <EditableRefTable<NLCBScratchGame> rows={games} saving={update.isPending}
+          onSave={(id, patch) => update.mutate({ id, patch })}
+          columns={[
+            { key: 'name', label: t('common.name'), type: 'text', render: g => <span className="text-white font-medium">{g.name}</span> },
+            { key: 'denomination', label: t('nlcb.denominationLabel'), type: 'number', step: '1', min: '1', render: g => <span className="text-orange-300">${Number(g.denomination)}</span> },
+            { key: 'commission_rate', label: t('nlcb.colCommission'), type: 'number', step: '0.1', min: '0', max: '100', render: g => <span className="text-green-400">{Number(g.commission_rate)}%</span> },
+          ]} />
         </div>
       </div>
     </div>
@@ -896,6 +892,11 @@ function BillersTab() {
   const { mutate, isPending } = useMutation({
     mutationFn: () => nlcbApi.createBiller({ name: form.name, flat_fee: Number(form.flat_fee) }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['nlcb-billers'] }); setForm({ name: '', flat_fee: '' }); setAdding(false) },
+  })
+  const update = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Parameters<typeof nlcbApi.updateBiller>[1] }) => nlcbApi.updateBiller(id, patch),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['nlcb-billers'] }),
+    onError: () => alert(t('refTable.saveFailed')),
   })
 
   return (
@@ -917,29 +918,143 @@ function BillersTab() {
       <div className="flex-1 overflow-y-auto">
         {isLoading && <div className="flex items-center justify-center h-32 text-slate-400 text-sm">{t('common.loading')}</div>}
         <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-slate-400 text-xs uppercase tracking-wide border-b border-slate-700 sticky top-0 bg-slate-800">
-            <tr>{[t('nlcb.colBiller'), t('nlcb.colFlatFee'), t('common.status')].map(h => <th key={h} className="px-4 py-2.5 text-left font-medium">{h}</th>)}</tr>
-          </thead>
-          <tbody>
-            {billers.map((b: NLCBBiller) => (
-              <tr key={b.id} className="border-b border-slate-700/50">
-                <td className="px-4 py-3 text-white font-medium">{b.name}</td>
-                <td className="px-4 py-3 text-teal-300">{fmtM(b.flat_fee)}</td>
-                <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs ${b.is_active ? 'bg-green-900/40 text-green-300' : 'bg-slate-700 text-slate-400'}`}>{b.is_active ? t('nlcb.active') : t('nlcb.inactive')}</span></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <EditableRefTable<NLCBBiller> rows={billers} saving={update.isPending}
+          onSave={(id, patch) => update.mutate({ id, patch })}
+          columns={[
+            { key: 'name', label: t('nlcb.colBiller'), type: 'text', render: b => <span className="text-white font-medium">{b.name}</span> },
+            { key: 'flat_fee', label: t('nlcb.colFlatFee'), type: 'number', step: '0.01', min: '0', render: b => <span className="text-teal-300">{fmtM(Number(b.flat_fee))}</span> },
+          ]} />
         </div>
       </div>
     </div>
   )
 }
 
+// ── Expenses Tab ──────────────────────────────────────────────────────────────
+// The shop's own running costs (rent, utilities, supplies, staff). Recorded as
+// PENDING and marked paid when the money goes out.
+
+const EXPENSE_CATEGORIES: NLCBExpenseCategory[] = ['RENT', 'UTILITY', 'SUPPLIES', 'STAFF', 'OTHER']
+
+function AddExpenseModal({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const [key] = useState(() => uuidv4())
+  const [form, setForm] = useState({ expense_date: ttToday(), category: 'SUPPLIES' as NLCBExpenseCategory, description: '', amount: '', vat_amount: '', vendor_name: '', notes: '' })
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
+
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: () => nlcbApi.createExpense({
+      expense_date: form.expense_date, category: form.category, description: form.description.trim(),
+      amount: Number(form.amount), vat_amount: form.vat_amount ? Number(form.vat_amount) : undefined,
+      vendor_name: form.vendor_name.trim() || undefined, notes: form.notes.trim() || undefined,
+      idempotency_key: key,
+    }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['nlcb-expenses'] }); onClose() },
+  })
+  const valid = form.description.trim() && Number(form.amount) > 0 && form.expense_date
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-sm p-6 shadow-2xl">
+        <h2 className="text-lg font-semibold mb-4 text-white">{t('nlcb.addExpenseTitle')}</h2>
+        <div className="space-y-3">
+          <div className="flex gap-3">
+            <div className="flex-1"><label className="block text-xs text-slate-400 mb-1">{t('common.date')}</label><input type="date" value={form.expense_date} onChange={set('expense_date')} className={cls} /></div>
+            <div className="flex-1"><label className="block text-xs text-slate-400 mb-1">{t('common.category')}</label>
+              <select value={form.category} onChange={set('category')} className={cls}>
+                {EXPENSE_CATEGORIES.map(c => <option key={c} value={c}>{t(`nlcb.expenseCategories.${c}`)}</option>)}
+              </select>
+            </div>
+          </div>
+          <div><label className="block text-xs text-slate-400 mb-1">{t('common.description')}</label><input value={form.description} onChange={set('description')} className={cls} /></div>
+          <div className="flex gap-3">
+            <div className="flex-1"><label className="block text-xs text-slate-400 mb-1">{t('nlcb.amountTTD')}</label><input type="number" min="0" step="0.01" value={form.amount} onChange={set('amount')} className={cls} /></div>
+            <div className="flex-1"><label className="block text-xs text-slate-400 mb-1">{t('nlcb.vatIncluded')}</label><input type="number" min="0" step="0.01" value={form.vat_amount} onChange={set('vat_amount')} placeholder="0.00" className={cls} /></div>
+          </div>
+          <div><label className="block text-xs text-slate-400 mb-1">{t('nlcb.paidTo')}</label><input value={form.vendor_name} onChange={set('vendor_name')} className={cls} /></div>
+          <div><label className="block text-xs text-slate-400 mb-1">{t('common.notes')}</label><input value={form.notes} onChange={set('notes')} className={cls} /></div>
+          {error && <p className="text-red-400 text-xs">{error instanceof Error ? error.message : 'Failed.'}</p>}
+        </div>
+        <div className="flex gap-3 mt-5">
+          <button onClick={() => mutate()} disabled={isPending || !valid}
+            className="flex-1 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{isPending ? t('common.saving') : t('common.save')}</button>
+          <button onClick={onClose} className="px-4 py-2 text-slate-400 hover:text-white text-sm">{t('common.cancel')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ExpensesTab() {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const [adding, setAdding] = useState(false)
+  const { data: expenses = [], isLoading } = useQuery({ queryKey: ['nlcb-expenses'], queryFn: nlcbApi.getExpenses })
+  const payMut = useMutation({
+    mutationFn: (e: NLCBExpense) => nlcbApi.payExpense(e.id, { idempotency_key: uuidv4() }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['nlcb-expenses'] }),
+    onError: (e: unknown) => alert(e instanceof Error ? e.message : t('nlcb.payFailed')),
+  })
+  const unpaid = expenses.filter(e => e.status === 'PENDING')
+  const unpaidTotal = unpaid.reduce((s, e) => s + Number(e.amount), 0)
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
+        <span className="text-slate-400 text-sm">
+          {unpaid.length > 0
+            ? <span className="text-yellow-400">{t('nlcb.unpaidExpenses', { count: unpaid.length, total: fmtM(unpaidTotal) })}</span>
+            : t('nlcb.expenseCount', { count: expenses.length })}
+        </span>
+        <button onClick={() => setAdding(true)} className="px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white text-xs rounded-lg transition-colors">{t('nlcb.addExpense')}</button>
+      </div>
+      <div className="flex-1 overflow-y-auto">
+        {isLoading && <div className="flex items-center justify-center h-32 text-slate-400 text-sm">{t('common.loading')}</div>}
+        {!isLoading && expenses.length === 0 && <div className="flex items-center justify-center h-32 text-slate-500 text-sm">{t('nlcb.noExpenses')}</div>}
+        {expenses.length > 0 && (
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-slate-400 text-xs uppercase tracking-wide border-b border-slate-700 sticky top-0 bg-slate-800">
+              <tr>{[t('common.date'), t('common.category'), t('common.description'), t('nlcb.colAmount'), t('common.status'), ''].map((h, i) => <th key={i} className="px-4 py-2.5 text-left font-medium">{h}</th>)}</tr>
+            </thead>
+            <tbody>
+              {expenses.map(e => (
+                <tr key={e.id} className="border-b border-slate-700/50 hover:bg-slate-700/20 transition-colors">
+                  <td className="px-4 py-3 text-slate-300 text-xs whitespace-nowrap">{fmtDate(e.expense_date)}</td>
+                  <td className="px-4 py-3 text-slate-400 text-xs">{t(`nlcb.expenseCategories.${e.category}`, e.category)}</td>
+                  <td className="px-4 py-3 text-white text-xs">
+                    <p>{e.description}</p>
+                    {e.vendor_name && <p className="text-slate-500">{e.vendor_name}</p>}
+                  </td>
+                  <td className="px-4 py-3 text-slate-200 text-xs whitespace-nowrap">
+                    {fmtM(Number(e.amount))}
+                    {Number(e.vat_amount) > 0 && <p className="text-slate-500">{t('nlcb.vatShort', { amount: fmtM(Number(e.vat_amount)) })}</p>}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={`px-2 py-0.5 rounded-full text-xs ${e.status === 'PAID' ? 'bg-green-900/40 text-green-300' : 'bg-yellow-900/40 text-yellow-400'}`}>{t(`nlcb.expenseStatuses.${e.status}`)}</span>
+                    {e.paid_at && <p className="text-slate-500 text-xs mt-0.5">{fmtDateTimestamp(e.paid_at)}</p>}
+                  </td>
+                  <td className="px-4 py-3">
+                    {e.status === 'PENDING' && (
+                      <button disabled={payMut.isPending} onClick={() => payMut.mutate(e)} className="text-xs text-green-400 hover:text-green-300 disabled:opacity-50 transition-colors">{t('nlcb.markPaid')}</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          </div>
+        )}
+      </div>
+      {adding && <AddExpenseModal onClose={() => setAdding(false)} />}
+    </div>
+  )
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-type NLCBTab = 'sessions' | 'settlements' | 'games' | 'scratch-games' | 'billers'
+type NLCBTab = 'sessions' | 'settlements' | 'expenses' | 'games' | 'scratch-games' | 'billers'
 
 export default function NLCB() {
   const { t } = useTranslation()
@@ -955,6 +1070,7 @@ export default function NLCB() {
         {([
           { key: 'sessions',     label: t('nlcb.tabSessions') },
           { key: 'settlements',  label: t('nlcb.tabSettlements') },
+          { key: 'expenses',     label: t('nlcb.tabExpenses') },
           { key: 'games',        label: t('nlcb.tabDrawGames') },
           { key: 'scratch-games',label: t('nlcb.tabScratchGames') },
           { key: 'billers',      label: t('nlcb.tabBillers') },
@@ -968,6 +1084,7 @@ export default function NLCB() {
       <div className="flex-1 overflow-hidden">
         {tab === 'sessions'      && <SessionsTab />}
         {tab === 'settlements'   && <SettlementsTab />}
+        {tab === 'expenses'      && <ExpensesTab />}
         {tab === 'games'         && <GamesTab />}
         {tab === 'scratch-games' && <ScratchGamesTab />}
         {tab === 'billers'       && <BillersTab />}

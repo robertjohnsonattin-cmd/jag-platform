@@ -189,6 +189,11 @@ dbShipmentsRouter.patch('/:id', async (req: Request, res: Response, next: NextFu
   const { userId, tenantId } = req.rlsCtx;
 
   if (Object.keys(updates).length === 0) { err(res, 400, 'NO_FIELDS', 'No fields to update.'); return; }
+  // Setting CLEARED here would skip the landed-cost reconciliation, and
+  // /customs/clear then refuses an already-CLEARED shipment, so it could never run.
+  if (updates.status === 'CLEARED') {
+    err(res, 409, 'USE_CUSTOMS_CLEAR', 'Mark a shipment cleared with PATCH /:id/customs/clear.'); return;
+  }
 
   try {
     const client = await commercialPool.connect();

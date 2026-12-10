@@ -6,7 +6,7 @@ import { imsApi } from '../../api/ims'
 import { propertiesApi } from '../../api/properties'
 import { jabcoApi } from '../../api/jabco'
 import { tenantApi } from '../../api/client'
-import { entityName, fmtTTD, fmtDate } from '../../lib/entities'
+import { entityName, fmtTTD, fmtDate, ttToday } from '../../lib/entities'
 import type {
   InsurancePolicy, InsurancePremium, InsuranceClaim as _InsuranceClaim,
   InsurancePolicyType, InsuranceAssetType, PremiumFrequency, ClaimStatus,
@@ -30,6 +30,16 @@ const CLAIM_STATUS_STYLES: Record<ClaimStatus, string> = {
   REJECTED:     'bg-red-900/50 text-red-400 border border-red-800',
   SETTLED:      'bg-emerald-900/50 text-emerald-300 border border-emerald-700',
   WITHDRAWN:    'bg-slate-700 text-slate-400 border border-slate-600',
+}
+// Status changes offered on a claim card (Settle has its own dialog). A settled
+// claim can't change; a rejected or withdrawn one can be reopened (e.g. an appeal).
+type ClaimStatusChange = Exclude<ClaimStatus, 'SETTLED'>
+const NEXT_CLAIM_STATUSES: Partial<Record<ClaimStatus, ClaimStatusChange[]>> = {
+  SUBMITTED:    ['UNDER_REVIEW', 'APPROVED', 'REJECTED', 'WITHDRAWN'],
+  UNDER_REVIEW: ['APPROVED', 'REJECTED', 'WITHDRAWN'],
+  APPROVED:     ['REJECTED', 'WITHDRAWN'],
+  REJECTED:     ['UNDER_REVIEW'],
+  WITHDRAWN:    ['UNDER_REVIEW'],
 }
 const ENTITY_OPTIONS = [
   { id: '00000000-0000-0000-0001-000000000001', name: 'JAG Holdings' },
@@ -256,6 +266,7 @@ function PolicyDetail({ policy, onClose }: { policy: InsurancePolicy; onClose: (
   const [subTab, setSubTab] = useState<'premiums' | 'claims'>('premiums')
   const [showAddPremium, setShowAddPremium] = useState(false)
   const [showAddClaim, setShowAddClaim] = useState(false)
+  const [settling, setSettling] = useState<_InsuranceClaim | null>(null)
   const qc = useQueryClient()
 
   const { data: premiums = [], isLoading: loadPrem } = useQuery({
@@ -269,11 +280,28 @@ function PolicyDetail({ policy, onClose }: { policy: InsurancePolicy; onClose: (
 
   const refreshPrem  = () => void qc.invalidateQueries({ queryKey: ['finance', 'insurance', 'premiums', policy.id] })
   const refreshClaim = () => void qc.invalidateQueries({ queryKey: ['finance', 'insurance', 'claims', policy.id] })
+  const statusMut = useMutation({
+    mutationFn: ({ claim, status, notes }: { claim: _InsuranceClaim; status: ClaimStatusChange; notes?: string }) =>
+      financeApi.updateClaim(claim.id, { status, notes }),
+    onSuccess: refreshClaim,
+    onError: (e: unknown) => alert(e instanceof Error ? e.message : t('insurance.statusFailed')),
+  })
+  // Rejected / withdrawn ask for a reason (Cancel = don't change). The reason is
+  // added to the claim's notes rather than replacing them.
+  function changeStatus(claim: _InsuranceClaim, status: ClaimStatusChange) {
+    if (status === 'REJECTED' || status === 'WITHDRAWN') {
+      const reason = window.prompt(t(status === 'REJECTED' ? 'insurance.rejectPrompt' : 'insurance.withdrawPrompt'))
+      if (reason === null) return
+      const line = `${t(`insurance.claimStatuses.${status}`)} ${ttToday()}${reason.trim() ? `: ${reason.trim()}` : ''}`
+      statusMut.mutate({ claim, status, notes: claim.notes ? `${claim.notes}\n${line}` : line })
+      return
+    }
+    statusMut.mutate({ claim, status })
+  }
 
   const { mutate: markPaid, isPending: markingPaid } = useMutation({
     mutationFn: (prem: InsurancePremium) => financeApi.markPremiumPaid(prem.id, {
       paid_date: new Date().toISOString().slice(0, 10),
-      idempotency_key: `mark-paid-${prem.id}`,
     }),
     onSuccess: refreshPrem,
   })
@@ -385,8 +413,22 @@ function PolicyDetail({ policy, onClose }: { policy: InsurancePolicy; onClose: (
                     </div>
                     <div className="flex gap-4 mt-2 text-xs font-mono">
                       <span className="text-slate-400">{t('insurance.amountClaimed')}: <span className="text-slate-100">{fmtTTD(c.claimed_amount_ttd)}</span></span>
-                      {c.settled_amount_ttd && <span className="text-slate-400">{t('insurance.amountTTD')}: <span className="text-green-300">{fmtTTD(c.settled_amount_ttd)}</span></span>}
+                      {c.settled_amount_ttd && <span className="text-slate-400">{t('insurance.amountSettled')}: <span className="text-green-300">{fmtTTD(c.settled_amount_ttd)}</span>{c.settlement_date && ` · ${fmtDate(c.settlement_date)}`}</span>}
                     </div>
+                    {c.notes && <p className="text-xs text-slate-500 mt-1 whitespace-pre-line">{c.notes}</p>}
+                    {c.status !== 'SETTLED' && (
+                      <div className="flex flex-wrap gap-1.5 mt-2 justify-end">
+                        {(NEXT_CLAIM_STATUSES[c.status] ?? []).map(s => (
+                          <button key={s} disabled={statusMut.isPending} onClick={() => changeStatus(c, s)}
+                            className={`text-xs px-2.5 py-1 rounded border transition-colors disabled:opacity-50 ${s === 'REJECTED' || s === 'WITHDRAWN' ? 'border-slate-600 text-slate-400 hover:text-red-300 hover:border-red-700' : 'border-slate-600 text-slate-300 hover:bg-slate-600'}`}>
+                            {t(`insurance.claimActions.${s}`)}
+                          </button>
+                        ))}
+                        {!['REJECTED', 'WITHDRAWN'].includes(c.status) && (
+                          <button onClick={() => setSettling(c)} className="text-xs px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-white rounded transition-colors">{t('insurance.settleBtn')}</button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -397,6 +439,7 @@ function PolicyDetail({ policy, onClose }: { policy: InsurancePolicy; onClose: (
 
       {showAddPremium && <AddPremiumModal policyId={policy.id} onClose={() => setShowAddPremium(false)} onCreated={refreshPrem} />}
       {showAddClaim  && <AddClaimModal  policyId={policy.id} onClose={() => setShowAddClaim(false)}  onCreated={refreshClaim} />}
+      {settling && <SettleClaimModal claim={settling} onClose={() => setSettling(null)} onDone={refreshClaim} />}
     </div>
   )
 }
@@ -446,7 +489,7 @@ function AddPremiumModal({ policyId, onClose, onCreated }: { policyId: string; o
 
 function AddClaimModal({ policyId, onClose, onCreated }: { policyId: string; onClose: () => void; onCreated: () => void }) {
   const { t } = useTranslation()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = ttToday()
   const [form, setForm] = useState({ incident_date: today, claim_date: today, description: '', claimed_amount_ttd: '', claim_reference: '', notes: '' })
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }))
@@ -477,6 +520,44 @@ function AddClaimModal({ policyId, onClose, onCreated }: { policyId: string; onC
         </div>
         <div className="flex gap-3 mt-4">
           <button onClick={() => mutate()} disabled={isPending || !form.description || !form.claimed_amount_ttd} className="flex-1 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-sm rounded-lg">{isPending ? t('common.saving') : t('insurance.lodgeClaim')}</button>
+          <button onClick={onClose} className="px-4 py-2 text-slate-400 hover:text-white text-sm">{t('common.cancel')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Settle Claim Modal ────────────────────────────────────────────────────────
+// Records what the insurer actually paid and closes the claim (SETTLED).
+
+function SettleClaimModal({ claim, onClose, onDone }: { claim: _InsuranceClaim; onClose: () => void; onDone: () => void }) {
+  const { t } = useTranslation()
+  const [form, setForm] = useState({ amount: String(Number(claim.claimed_amount_ttd)), date: ttToday(), notes: '' })
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setForm(f => ({ ...f, [k]: e.target.value }))
+
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: () => financeApi.settleClaim(claim.id, {
+      settled_amount_ttd: Number(form.amount), settlement_date: form.date,
+      notes: form.notes.trim() || undefined,
+    }),
+    onSuccess: () => { onDone(); onClose() },
+  })
+  const valid = Number(form.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(form.date)
+
+  return (
+    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[60]">
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-sm p-5 shadow-2xl">
+        <h3 className="text-base font-semibold text-white mb-1">{t('insurance.settleTitle')}</h3>
+        <p className="text-xs text-slate-400 mb-3">{claim.description} · {t('insurance.amountClaimed')} {fmtTTD(claim.claimed_amount_ttd)}</p>
+        <div className="space-y-3">
+          <div><label className="block text-xs text-slate-400 mb-1">{t('insurance.amountReceived')}</label><input type="number" step="0.01" value={form.amount} onChange={set('amount')} className={cls} /></div>
+          <div><label className="block text-xs text-slate-400 mb-1">{t('insurance.dateReceived')}</label><input type="date" value={form.date} onChange={set('date')} className={cls} /></div>
+          <div><label className="block text-xs text-slate-400 mb-1">{t('common.notes')} ({t('common.optional')})</label><textarea rows={2} value={form.notes} onChange={set('notes')} className={cls} /></div>
+          {error && <p className="text-red-400 text-xs">{error instanceof Error ? error.message : 'Failed.'}</p>}
+        </div>
+        <div className="flex gap-3 mt-4">
+          <button onClick={() => mutate()} disabled={isPending || !valid} className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm rounded-lg">{isPending ? t('common.saving') : t('insurance.settleBtn')}</button>
           <button onClick={onClose} className="px-4 py-2 text-slate-400 hover:text-white text-sm">{t('common.cancel')}</button>
         </div>
       </div>

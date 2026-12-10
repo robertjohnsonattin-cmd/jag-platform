@@ -63,7 +63,7 @@ export interface DBPricingTier {
   id:                string
   name:              string
   default_margin_pct:number
-  notes:             string | null
+  description:       string | null
   is_active:         boolean
 }
 
@@ -170,6 +170,25 @@ export interface ShipmentSummary {
   freight_forwarder:   string | null
   order_count:         number
   created_at:          string
+}
+
+// GET /dragonbridge/shipments/:id. Money columns arrive as strings (NUMERIC).
+export interface CustomsDeclaration {
+  id:              string
+  declaration_ref: string | null
+  actual_cif_usd:  string
+  actual_duty_ttd: string
+  actual_vat_ttd:  string
+  cleared_at:      string | null
+  customs_broker:  string | null
+}
+
+export interface ShipmentDetail extends Omit<ShipmentSummary, 'order_count'> {
+  actual_freight_usd:   string | null
+  actual_insurance_usd: string | null
+  notes:                string | null
+  orders: { order_id: string; client_name: string; order_status: OrderStatus; quoted_total_ttd: string; freight_share_pct: string | null }[]
+  customs: CustomsDeclaration | null
 }
 
 export interface Reconciliation {

@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { Link } from 'react-router-dom'
 import { CircleCheck, ChevronDown, TriangleAlert, Camera, ImageUp, Loader2, X, ScanLine, FileText, ExternalLink } from 'lucide-react'
-import { expensesApi, type ReceiptScan } from '../../api/expenses'
+import { expensesApi } from '../../api/expenses'
 import { paperInboxApi, paperFilePath, canThumb, openPaper, type PaperItem } from '../../api/paperInbox'
 import AuthedImg from '../AuthedImg'
 import { compressImage, fmtBytes } from '../../lib/imageCompress'
@@ -72,16 +72,15 @@ function categoryLabel(tr: TFunction, c: string): string {
 
 type Stage = 'form' | 'saving' | 'done'
 
-// Receipt photo, already shrunk on the phone (lib/imageCompress.ts).
+// Receipt photo, already shrunk on the phone (lib/imageCompress.ts). Once uploaded it is
+// a Paper Inbox item (`paper`), so a scan is never lost even if the form is abandoned.
 interface Receipt {
   blob: Blob
   originalBytes: number
   previewUrl: string
   status: 'reading' | 'read' | 'unclear' | 'failed'
+  paper?: PaperItem
 }
-
-// Types the receipt-attach endpoint accepts (multer filter in expenses.ts).
-const ATTACHABLE = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
 // Opened from Finance → Paper Inbox, `paper` is a scan that was already stored and
 // read at upload time: the form starts filled in from that read, the scan itself is
@@ -132,7 +131,7 @@ export default function QuickExpenseDialog({ onClose, paper, onNext }: {
   const [savedSummary, setSavedSummary] = useState<string>('')
   // Survives a partial failure (created but approve failed) so "try again"
   // resumes instead of creating a duplicate.
-  const progress = useRef<{ key: string; expenseId?: string; submitted?: boolean; receiptDone?: boolean; paperLinked?: boolean }>({ key: crypto.randomUUID() })
+  const progress = useRef<{ key: string; expenseId?: string; submitted?: boolean; paperLinked?: boolean }>({ key: crypto.randomUUID() })
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [receiptNote, setReceiptNote] = useState<string | null>(null)
   const cameraRef = useRef<HTMLInputElement>(null)
@@ -147,7 +146,7 @@ export default function QuickExpenseDialog({ onClose, paper, onNext }: {
   }, [])
 
   const { data: fxRates = [] } = useQuery({ queryKey: ['finance', 'fx-rates'], queryFn: financeApi.getFxRates, staleTime: 300_000 })
-  const { data: glAccounts = [] } = useQuery({ queryKey: ['gl', 'accounts'], queryFn: () => glApi.getAccounts(), staleTime: 300_000 })
+  const { data: glAccounts = [] } = useQuery({ queryKey: ['gl', 'accounts', 'active'], queryFn: () => glApi.getAccounts({ is_active: 'true' }), staleTime: 300_000 })
   const { data: vehiclesData } = useQuery({
     queryKey: ['expense-picker-vehicles'],
     queryFn: () => imsApi.getVehicles({ limit: 100 }),
@@ -160,34 +159,39 @@ export default function QuickExpenseDialog({ onClose, paper, onNext }: {
   const amountTtd = Number.isFinite(amountNum) && Number.isFinite(rate) ? Math.round(amountNum * rate * 100) / 100 : NaN
   const currencies = ['TTD', ...fxRates.map(f => f.currency).filter(c => c !== 'TTD')]
 
-  // Photo → shrink on the phone → Gemini reads it → pre-fill. Nothing is stored
-  // until Save; the shrunk image is then attached to the expense.
+  // Photo → shrink on the phone → Paper Inbox (stored + read by Gemini) → pre-fill.
+  // On Save the paper is linked to the expense and becomes its receipt. If the form is
+  // abandoned, the scan simply waits in Finance → Paper Inbox.
   const onPhoto = async (file: File | undefined) => {
     if (!file) return
     setReceiptNote(null)
     const shrunk = await compressImage(file)
     const previewUrl = URL.createObjectURL(shrunk.blob)
     setReceipt({ blob: shrunk.blob, originalBytes: shrunk.originalBytes, previewUrl, status: 'reading' })
-    let scan: ReceiptScan
+    let scan: PaperItem
     try {
-      scan = await expensesApi.scanReceipt(shrunk.blob, shrunk.compressed ? 'receipt.jpg' : file.name)
+      scan = (await paperInboxApi.upload(shrunk.blob, shrunk.compressed ? 'receipt.jpg' : file.name)).item
     } catch {
       setReceipt(r => r && { ...r, status: 'failed' })
       return
     }
+    if (scan.status === 'FILED') {
+      // The same photo was already filed against another expense: pre-fill, but don't link it twice.
+      setReceiptNote(t('quick.receipt.alreadyFiled', 'This receipt is already filed with another expense.'))
+    }
     if (scan.total != null) setAmount(String(scan.total))
     if (scan.currency && currencies.includes(scan.currency)) setCurrency(scan.currency)
-    if (scan.date && scan.date <= today) setDate(scan.date)
+    if (scan.doc_date && scan.doc_date <= today) setDate(scan.doc_date)
     const what = [scan.vendor, scan.summary].filter(Boolean).join(' — ')
     if (what) setDescription(what)
     if (scan.vendor) setPayee(scan.vendor)
     if (scan.category && scan.category !== 'UNCLASSIFIED' && (COMMON_CATEGORIES as readonly string[]).includes(scan.category)) setCategory(scan.category)
-    if (scan.paymentHint === 'CASH') setMethod('CASH')
-    else if (scan.paymentHint === 'CARD' && method !== 'CREDIT_CARD' && method !== 'DEBIT_CARD') setMethod('CREDIT_CARD')
-    if (scan.fuelLitres) setNotes(n => n || `${scan.fuelLitres} L`)
-    const unclear = !scan.looksLikeReceipt || scan.confidence === 'LOW' || scan.total == null
-    setReceipt(r => r && { ...r, status: unclear ? 'unclear' : 'read' })
-    if (scan.confidence === 'MEDIUM') setReceiptNote(t('quick.receipt.checkMedium', 'Part of it was hard to read — check the amount and date.'))
+    if (scan.payment_hint === 'CASH') setMethod('CASH')
+    else if (scan.payment_hint === 'CARD' && method !== 'CREDIT_CARD' && method !== 'DEBIT_CARD') setMethod('CREDIT_CARD')
+    if (scan.fuel_litres) setNotes(n => n || `${scan.fuel_litres} L`)
+    const status = scan.read_status === 'READ' ? 'read' : scan.read_status === 'UNCLEAR' ? 'unclear' : 'failed'
+    setReceipt(r => r && { ...r, status, paper: scan.status === 'FILED' ? undefined : scan })
+    if (scan.confidence === 'MEDIUM' && scan.status !== 'FILED') setReceiptNote(t('quick.receipt.checkMedium', 'Part of it was hard to read — check the amount and date.'))
   }
 
   const removeReceipt = () => {
@@ -265,29 +269,17 @@ export default function QuickExpenseDialog({ onClose, paper, onNext }: {
         p.expenseId = created.id
       }
       let receiptMsg = ''
-      // From the Paper Inbox: link before posting, so even if posting fails below the
-      // paper is already off the "to file" list and attached to its expense.
-      if (paper && !p.paperLinked) {
-        await paperInboxApi.linkExpense(paper.id, p.expenseId)
+      // Link the scan (opened from the Paper Inbox, or just photographed here) before
+      // posting, so even if posting fails below the paper is already attached to its expense.
+      const linkTo = paper ?? receipt?.paper
+      if (linkTo && !p.paperLinked) {
+        await paperInboxApi.linkExpense(linkTo.id, p.expenseId)
         p.paperLinked = true
-        receiptMsg = t('paperInbox.attached', 'The scan is attached as the receipt.')
-      }
-      // Attach the shrunk receipt photo (MinIO). Non-fatal — the expense stands
-      // without it; the summary says so.
-      if (receipt && !p.receiptDone) {
-        if (ATTACHABLE.has(receipt.blob.type)) {
-          try {
-            await expensesApi.uploadReceipt(p.expenseId, receipt.blob)
-            p.receiptDone = true
-            receiptMsg = t('quick.receipt.saved', 'Receipt saved ({{size}}, shrunk from {{orig}})', {
-              size: fmtBytes(receipt.blob.size), orig: fmtBytes(receipt.originalBytes),
+        receiptMsg = paper
+          ? t('paperInbox.attached', 'The scan is attached as the receipt.')
+          : t('quick.receipt.saved', 'Receipt saved ({{size}}, shrunk from {{orig}})', {
+              size: fmtBytes(receipt!.blob.size), orig: fmtBytes(receipt!.originalBytes),
             })
-          } catch {
-            receiptMsg = t('quick.receipt.attachFailed', 'Receipt photo could not be attached — add it from Expenses.')
-          }
-        } else {
-          receiptMsg = t('quick.receipt.notAttachable', 'This photo format can’t be stored — the expense is saved without it.')
-        }
       }
       if (willPost) {
         if (!p.submitted) { await expensesApi.submit(p.expenseId); p.submitted = true }
@@ -308,7 +300,7 @@ export default function QuickExpenseDialog({ onClose, paper, onNext }: {
       qc.invalidateQueries({ queryKey: ['expenses'] })
       qc.invalidateQueries({ queryKey: ['finance'] })
       qc.invalidateQueries({ queryKey: ['gl'] })
-      if (paper) qc.invalidateQueries({ queryKey: ['paper-inbox'] })
+      if (paper || receipt?.paper) qc.invalidateQueries({ queryKey: ['paper-inbox'] })
       setSavedSummary(`${fmtTTD(amountTtd)} · ${description.trim()} · ${entityName(entityId)}${receiptMsg ? `
 ${receiptMsg}` : ''}`)
       setStage('done')

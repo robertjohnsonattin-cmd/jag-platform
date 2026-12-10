@@ -8,7 +8,8 @@ import type {
   PurchaseOrdersResponse, PurchaseOrderDetail, POLineInput,
   StockTakeSummary, StockTakeDetail,
   DepreciationSchedule, DepreciationEntry,
-  WorkOrder, WorkOrderItem, PMSchedule,
+  WorkOrder, WorkOrderItem, PMSchedule, WorkOrderType, WorkOrderStatus,
+  WorkOrderItemType, PMTriggerType, ComplianceDocType,
   FuelLog, OperatingCost, VehicleTCO,
   ComplianceDoc, VehicleDisposal,
   GpsTracker, GpsPosition, GpsEvent, Geofence, FleetVehiclePosition, TrackerStatus,
@@ -104,8 +105,7 @@ export const imsApi = {
 
   updateVehicle: (vehicleId: string, data: {
     owner_entity?: string; colour?: string; condition?: string; current_mileage_km?: number;
-    unit_value?: number; insurance_policy_number?: string; insurance_provider?: string;
-    insurance_expiry?: string; registration_expiry?: string;
+    unit_value?: number; registration_expiry?: string;
     last_service_date?: string; service_interval_days?: number; location_id?: string;
     vin?: string; engine_number?: string; sim_number?: string;
   }): Promise<{ updated: boolean }> =>
@@ -302,21 +302,25 @@ export const imsApi = {
   },
 
   createWorkOrder: (vehicleId: string, data: {
-    wo_type: string; description: string; opened_date: string;
-    mileage_at_open?: number; mechanic_name?: string; workshop_name?: string; notes?: string;
+    wo_type: WorkOrderType; description: string; scheduled_date?: string;
+    vendor_name?: string; vendor_ref?: string; odometer_at_service?: number; notes?: string;
   }): Promise<WorkOrder> =>
-    client.post(`/ims/vehicles/${vehicleId}/work-orders`, data),
+    client.post(`/ims/vehicles/${vehicleId}/work-orders`, { ...data, idempotency_key: crypto.randomUUID() }),
 
-  updateWorkOrderStatus: (vehicleId: string, woId: string, status: string): Promise<{ updated: boolean }> =>
-    client.patch(`/ims/vehicles/${vehicleId}/work-orders/${woId}/status`, { status }),
+  updateWorkOrderStatus: (vehicleId: string, woId: string, status: WorkOrderStatus): Promise<{ updated: boolean }> =>
+    client.patch(`/ims/vehicles/${vehicleId}/work-orders/${woId}`, { status }),
 
-  getWorkOrderItems: (vehicleId: string, woId: string): Promise<{ items: WorkOrderItem[] }> =>
-    client.get(`/ims/vehicles/${vehicleId}/work-orders/${woId}/items`),
+  /** One work order with its line items. */
+  getWorkOrder: (vehicleId: string, woId: string): Promise<WorkOrder & { items: WorkOrderItem[] }> =>
+    client.get(`/ims/vehicles/${vehicleId}/work-orders/${woId}`),
 
   addWorkOrderItem: (vehicleId: string, woId: string, data: {
-    item_type: string; description: string; quantity?: number; unit_cost: number;
+    item_type: WorkOrderItemType; description: string; qty?: number; unit_cost_ttd: number;
   }): Promise<WorkOrderItem> =>
     client.post(`/ims/vehicles/${vehicleId}/work-orders/${woId}/items`, data),
+
+  deleteWorkOrderItem: (vehicleId: string, woId: string, itemId: string): Promise<{ deleted: boolean }> =>
+    client.delete(`/ims/vehicles/${vehicleId}/work-orders/${woId}/items/${itemId}`),
 
   // ── PM Schedules ──────────────────────────────────────────────────────────────
 
@@ -324,15 +328,19 @@ export const imsApi = {
     client.get(`/ims/vehicles/${vehicleId}/pm-schedules`),
 
   createPMSchedule: (vehicleId: string, data: {
-    task_name: string; interval_type: string; interval_value: number; notes?: string;
+    schedule_name: string; trigger_type: PMTriggerType;
+    interval_days?: number; interval_km?: number; interval_hours?: number;
+    last_done_date?: string; last_done_km?: number; notes?: string;
   }): Promise<PMSchedule> =>
     client.post(`/ims/vehicles/${vehicleId}/pm-schedules`, data),
 
-  markPMDone: (vehicleId: string, pmId: string, data: { done_date: string; done_km?: number }): Promise<{ updated: boolean }> =>
-    client.patch(`/ims/vehicles/${vehicleId}/pm-schedules/${pmId}`, { ...data, action: 'mark_done' }),
+  /** Records the task as done; the server works out the next due date / km. */
+  markPMDone: (vehicleId: string, pmId: string, data: { last_done_date: string; last_done_km?: number }): Promise<{ updated: boolean }> =>
+    client.patch(`/ims/vehicles/${vehicleId}/pm-schedules/${pmId}`, data),
 
-  deletePMSchedule: (vehicleId: string, pmId: string): Promise<{ deleted: boolean }> =>
-    client.delete(`/ims/vehicles/${vehicleId}/pm-schedules/${pmId}`),
+  /** There is no hard delete: a removed task is switched off and keeps its history. */
+  deactivatePMSchedule: (vehicleId: string, pmId: string): Promise<{ updated: boolean }> =>
+    client.patch(`/ims/vehicles/${vehicleId}/pm-schedules/${pmId}`, { is_active: false }),
 
   // ── Fuel Logs ─────────────────────────────────────────────────────────────────
 
@@ -376,7 +384,7 @@ export const imsApi = {
     cost_date: string; cost_type: string; amount_ttd: number;
     description?: string; vendor_name?: string; notes?: string;
   }): Promise<OperatingCost> =>
-    client.post(`/ims/vehicles/${vehicleId}/operating-costs`, data),
+    client.post(`/ims/vehicles/${vehicleId}/operating-costs`, { ...data, idempotency_key: crypto.randomUUID() }),
 
   deleteOperatingCost: (vehicleId: string, costId: string): Promise<{ deleted: boolean }> =>
     client.delete(`/ims/vehicles/${vehicleId}/operating-costs/${costId}`),
@@ -389,16 +397,32 @@ export const imsApi = {
   // ── Compliance Docs ───────────────────────────────────────────────────────────
 
   getComplianceDocs: (vehicleId: string): Promise<{ compliance_docs: ComplianceDoc[] }> =>
-    client.get(`/ims/vehicles/${vehicleId}/compliance-docs`),
+    client.get(`/ims/vehicles/${vehicleId}/compliance`),
 
   createComplianceDoc: (vehicleId: string, data: {
-    doc_type: string; doc_number?: string; issued_by?: string;
-    issue_date?: string; expiry_date?: string; notes?: string;
+    doc_type: ComplianceDocType; title: string; doc_number?: string; issuing_authority?: string;
+    issue_date?: string; expiry_date?: string; notes?: string; object_key?: string;
   }): Promise<ComplianceDoc> =>
-    client.post(`/ims/vehicles/${vehicleId}/compliance-docs`, data),
+    client.post(`/ims/vehicles/${vehicleId}/compliance`, data),
+
+  attachComplianceFile: (vehicleId: string, docId: string, objectKey: string): Promise<{ updated: boolean }> =>
+    client.patch(`/ims/vehicles/${vehicleId}/compliance/${docId}`, { object_key: objectKey }),
+
+  /** Upload a scan straight to storage, then return its key for the record. */
+  uploadComplianceFile: async (vehicleId: string, file: File): Promise<string> => {
+    const contentType = file.type || 'application/octet-stream'
+    const { upload_url, object_key } = await client.post<{ upload_url: string; object_key: string }>(
+      `/ims/vehicles/${vehicleId}/compliance/upload-url`, { filename: file.name, content_type: contentType })
+    const put = await fetch(upload_url, { method: 'PUT', body: file, headers: { 'Content-Type': contentType } })
+    if (!put.ok) throw new Error(`Upload failed: HTTP ${put.status}`)
+    return object_key
+  },
+
+  getComplianceDownloadUrl: (vehicleId: string, docId: string): Promise<{ download_url: string }> =>
+    client.get(`/ims/vehicles/${vehicleId}/compliance/${docId}/download`),
 
   deleteComplianceDoc: (vehicleId: string, docId: string): Promise<{ deleted: boolean }> =>
-    client.delete(`/ims/vehicles/${vehicleId}/compliance-docs/${docId}`),
+    client.delete(`/ims/vehicles/${vehicleId}/compliance/${docId}`),
 
   // ── Disposal ──────────────────────────────────────────────────────────────────
 

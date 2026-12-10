@@ -303,6 +303,8 @@ export interface IntercompanyCharge {
   amount_original: string | null
   fx_rate_used: string | null
   status: IntercompanyChargeStatus
+  from_gl_entry_id: string | null   // set when POSTED
+  to_gl_entry_id: string | null
   notes: string | null
   idempotency_key: string
   created_at: string

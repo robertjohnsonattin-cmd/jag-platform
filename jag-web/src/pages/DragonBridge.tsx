@@ -3,9 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { dbApi } from '../api/dragonbridge'
 import type {
-  QuoteSummary, QuoteItem, OrderSummary,
+  QuoteSummary, QuoteItem, OrderSummary, DBPricingTier,
   ShipmentSummary, Reconciliation, JagRole, QuoteStatus, OrderStatus, ShipmentStatus,
 } from '../types/dragonbridge'
+import { ttToday } from '../lib/entities'
+import EditableRefTable from '../components/ui/EditableRefTable'
 import CrmContactPicker, { CrmContactBadge } from '../components/crm/CrmContactPicker'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -400,7 +402,7 @@ function AddClientModal({ onClose }: { onClose: () => void }) {
               <label className="block text-xs text-slate-400 mb-1">{t('db.pricingTier')}</label>
               <select value={form.pricing_tier_id} onChange={set('pricing_tier_id')} className={cls}>
                 <option value="">{t('db.standardTier')}</option>
-                {tiers.map(it => <option key={it.id} value={it.id}>{it.name} ({it.default_margin_pct}% margin)</option>)}
+                {tiers.filter(it => it.is_active).map(it => <option key={it.id} value={it.id}>{it.name} ({Number(it.default_margin_pct)}% margin)</option>)}
               </select>
             </div>
           )}
@@ -418,9 +420,65 @@ function AddClientModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+// ── Pricing tiers (margin bands a client can be put on) ──────────────────────
+
+function PricingTiersModal({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const { data: tiers = [] } = useQuery({ queryKey: ['db-pricing-tiers'], queryFn: dbApi.getPricingTiers })
+  const [form, setForm] = useState({ name: '', default_margin_pct: '', description: '' })
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['db-pricing-tiers'] }); qc.invalidateQueries({ queryKey: ['db-clients'] }) }
+  const add = useMutation({
+    mutationFn: () => dbApi.createPricingTier({
+      name: form.name.trim(), default_margin_pct: Number(form.default_margin_pct),
+      description: form.description.trim() || undefined,
+    }),
+    onSuccess: () => { refresh(); setForm({ name: '', default_margin_pct: '', description: '' }) },
+    onError: () => alert(t('refTable.saveFailed')),
+  })
+  const update = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Parameters<typeof dbApi.updatePricingTier>[1] }) => dbApi.updatePricingTier(id, patch),
+    onSuccess: refresh,
+    onError: () => alert(t('refTable.saveFailed')),
+  })
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={onClose}>
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-3xl max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-slate-700 flex items-center justify-between">
+          <div>
+            <h2 className="text-white font-semibold">{t('db.pricingTiersTitle')}</h2>
+            <p className="text-xs text-slate-400 mt-0.5">{t('db.pricingTiersHint')}</p>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none" aria-label={t('common.close')}>×</button>
+        </div>
+        <div className="flex-1 overflow-y-auto">
+          {tiers.length === 0 && <p className="text-slate-500 text-sm px-5 py-6">{t('db.noPricingTiers')}</p>}
+          {tiers.length > 0 && (
+            <EditableRefTable<DBPricingTier> rows={tiers} saving={update.isPending}
+              onSave={(id, patch) => update.mutate({ id, patch })}
+              columns={[
+                { key: 'name', label: t('common.name'), type: 'text', render: r => <span className="text-white font-medium">{r.name}</span> },
+                { key: 'default_margin_pct', label: t('db.tierMarginPct'), type: 'number', step: '0.1', min: '0', render: r => <span className="text-green-400">{Number(r.default_margin_pct)}%</span> },
+                { key: 'description', label: t('common.description'), type: 'text', render: r => <span className="text-slate-400 text-xs">{r.description || '—'}</span> },
+              ]} />
+          )}
+        </div>
+        <div className="px-5 py-3 border-t border-slate-700 flex items-end gap-3 bg-slate-800/80">
+          <div className="flex-1"><label className="block text-xs text-slate-400 mb-1">{t('common.name')}</label><input value={form.name} maxLength={50} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} className={cls} /></div>
+          <div className="w-28"><label className="block text-xs text-slate-400 mb-1">{t('db.tierMarginPct')}</label><input type="number" min="0" step="0.1" value={form.default_margin_pct} onChange={e => setForm(f => ({ ...f, default_margin_pct: e.target.value }))} className={cls} /></div>
+          <div className="flex-1"><label className="block text-xs text-slate-400 mb-1">{t('common.description')}</label><input value={form.description} maxLength={500} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} className={cls} /></div>
+          <button onClick={() => add.mutate()} disabled={add.isPending || !form.name.trim() || form.default_margin_pct === ''}
+            className="px-4 py-2 bg-green-700 hover:bg-green-600 disabled:opacity-50 text-white text-sm rounded-lg transition-colors">{t('db.addTier')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function ClientsTab() {
   const { t } = useTranslation()
   const [showAdd, setShowAdd] = useState(false)
+  const [showTiers, setShowTiers] = useState(false)
   const { data: clients = [], isLoading } = useQuery({ queryKey: ['db-clients'], queryFn: () => dbApi.getClients() })
 
   const headers = [
@@ -434,10 +492,16 @@ function ClientsTab() {
         <span className="text-slate-400 text-sm">
           {clients.length} {t('db.client_count', { count: clients.length })}
         </span>
-        <button onClick={() => setShowAdd(true)} className="px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white text-xs rounded-lg transition-colors">
-          {t('db.addClientBtn')}
-        </button>
+        <div className="flex gap-2">
+          <button onClick={() => setShowTiers(true)} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs rounded-lg transition-colors">
+            {t('db.pricingTiersBtn')}
+          </button>
+          <button onClick={() => setShowAdd(true)} className="px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white text-xs rounded-lg transition-colors">
+            {t('db.addClientBtn')}
+          </button>
+        </div>
       </div>
+      {showTiers && <PricingTiersModal onClose={() => setShowTiers(false)} />}
       <div className="flex-1 overflow-y-auto">
         {isLoading && <div className="flex items-center justify-center h-32 text-slate-400 text-sm">{t('common.loading')}</div>}
         {clients.length > 0 && (
@@ -743,6 +807,14 @@ function QuoteDetailPanel({ quoteId, onClose }: { quoteId: string; onClose: () =
       qc.invalidateQueries({ queryKey: ['db-quotes'] })
     },
   })
+  const { mutate: expire, isPending: expiring } = useMutation({
+    mutationFn: () => dbApi.expireQuote(quoteId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['db-quote', quoteId] })
+      qc.invalidateQueries({ queryKey: ['db-quotes'] })
+    },
+    onError: (e: unknown) => alert(e instanceof Error ? e.message : t('db.failed')),
+  })
   const { mutate: removeItem } = useMutation({
     mutationFn: (itemId: string) => dbApi.removeQuoteItem(quoteId, itemId),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['db-quote', quoteId] }),
@@ -777,6 +849,7 @@ function QuoteDetailPanel({ quoteId, onClose }: { quoteId: string; onClose: () =
           {canEdit   && <button onClick={() => setShowAddItem(true)} className="px-3 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 text-white rounded transition-colors">{t('db.addItemShort')}</button>}
           {canSend   && <button onClick={() => send()} disabled={sending} className="px-3 py-1.5 text-xs bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white rounded transition-colors">{sending ? '…' : t('db.send')}</button>}
           {canAccept && <button onClick={() => accept()} disabled={accepting} className="px-3 py-1.5 text-xs bg-green-700 hover:bg-green-600 disabled:opacity-50 text-white rounded transition-colors">{accepting ? '…' : t('db.acceptToOrder')}</button>}
+          {canCancel && <button disabled={expiring} onClick={() => { if (window.confirm(t('db.confirmExpire'))) expire() }} className="px-3 py-1.5 text-xs bg-yellow-800 hover:bg-yellow-700 disabled:opacity-50 text-white rounded transition-colors">{t('db.expire')}</button>}
           {canCancel && <button onClick={() => cancel()} className="px-3 py-1.5 text-xs bg-red-800 hover:bg-red-700 text-white rounded transition-colors">{t('common.cancel')}</button>}
           <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
         </div>
@@ -1202,9 +1275,195 @@ function CreateShipmentModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+// ── Shipment Detail Panel ─────────────────────────────────────────────────────
+// Booking → Loading → In transit → Arrived, then customs: record the declaration
+// and clear it. Clearing shares freight, insurance, duty and VAT across the orders
+// on board and opens a landed-cost reconciliation per order (Reconciliations tab);
+// orders within the variance threshold get their FINAL invoice automatically.
+
+type ManualShipStatus = Exclude<ShipmentStatus, 'CLEARED'>   // CLEARED comes only from Clear customs
+const NEXT_SHIP_STATUS: Partial<Record<ShipmentStatus, ManualShipStatus>> = {
+  BOOKING: 'LOADING', LOADING: 'IN_TRANSIT', IN_TRANSIT: 'ARRIVED',
+}
+
+function ShipmentDetailPanel({ shipmentId, onClose }: { shipmentId: string; onClose: () => void }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const { data: sh, isLoading } = useQuery({ queryKey: ['db-shipment', shipmentId], queryFn: () => dbApi.getShipment(shipmentId) })
+  const { data: allOrders = [] } = useQuery({ queryKey: ['db-orders', ''], queryFn: () => dbApi.getOrders({}) })
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['db-shipment', shipmentId] })
+    qc.invalidateQueries({ queryKey: ['db-shipments'] })
+  }
+  const onErr = (e: unknown) => alert(e instanceof Error ? e.message : t('db.failed'))
+
+  const [costs, setCosts] = useState<{ freight?: string; insurance?: string }>({})
+  const [addOrder, setAddOrder] = useState({ order_id: '', share: '' })
+  const [customs, setCustoms] = useState({ declaration_ref: '', cif: '', duty: '', vat: '', broker: '', notes: '' })
+
+  const statusMut = useMutation({
+    mutationFn: (status: ManualShipStatus) => dbApi.updateShipment(shipmentId, {
+      status,
+      // Departure / arrival dates default to today when the status says so.
+      ...(status === 'IN_TRANSIT' && !sh?.atd ? { atd: ttToday() } : {}),
+      ...(status === 'ARRIVED' && !sh?.ata ? { ata: ttToday() } : {}),
+    }),
+    onSuccess: refresh, onError: onErr,
+  })
+  const costsMut = useMutation({
+    mutationFn: () => dbApi.updateShipment(shipmentId, {
+      ...(costs.freight !== undefined ? { actual_freight_usd: Number(costs.freight || 0) } : {}),
+      ...(costs.insurance !== undefined ? { actual_insurance_usd: Number(costs.insurance || 0) } : {}),
+    }),
+    onSuccess: () => { setCosts({}); refresh() }, onError: onErr,
+  })
+  const assignMut = useMutation({
+    mutationFn: () => dbApi.assignOrderToShipment(shipmentId, addOrder.order_id, addOrder.share ? Number(addOrder.share) : undefined),
+    onSuccess: () => { setAddOrder({ order_id: '', share: '' }); refresh() }, onError: onErr,
+  })
+  const customsMut = useMutation({
+    mutationFn: () => dbApi.createCustoms(shipmentId, {
+      declaration_ref: customs.declaration_ref.trim() || undefined,
+      actual_cif_usd: Number(customs.cif || 0), actual_duty_ttd: Number(customs.duty || 0), actual_vat_ttd: Number(customs.vat || 0),
+      customs_broker: customs.broker.trim() || undefined, notes: customs.notes.trim() || undefined,
+    }),
+    onSuccess: refresh, onError: onErr,
+  })
+  const clearMut = useMutation({
+    mutationFn: () => dbApi.clearCustoms(shipmentId),
+    onSuccess: () => {
+      refresh()
+      qc.invalidateQueries({ queryKey: ['db-reconciliations'] })
+      qc.invalidateQueries({ queryKey: ['db-orders'] })
+    },
+    onError: onErr,
+  })
+
+  if (isLoading) return <div className="flex items-center justify-center h-32 text-slate-400 text-sm">{t('common.loading')}</div>
+  if (!sh) return null
+
+  const cleared = sh.status === 'CLEARED'
+  const next = NEXT_SHIP_STATUS[sh.status]
+  const onBoard = new Set(sh.orders.map(o => o.order_id))
+  const addable = allOrders.filter(o => !onBoard.has(o.id) && o.status !== 'DELIVERED' && o.status !== 'CANCELLED')
+  const freightVal = costs.freight ?? (sh.actual_freight_usd != null ? String(Number(sh.actual_freight_usd)) : '')
+  const insuranceVal = costs.insurance ?? (sh.actual_insurance_usd != null ? String(Number(sh.actual_insurance_usd)) : '')
+  const customsValid = customs.cif !== '' && customs.duty !== '' && customs.vat !== ''
+  const section = 'text-xs font-medium text-slate-400 uppercase tracking-wide mb-2'
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="px-4 py-3 border-b border-slate-700 flex items-center gap-2">
+        <div className="min-w-0">
+          <p className="text-white font-mono text-sm truncate">{sh.container_ref ?? t('db.noContainerRef')}</p>
+          <p className="text-slate-400 text-xs truncate">{[sh.vessel_name, `${sh.port_of_origin} → ${sh.port_of_destination}`].filter(Boolean).join(' · ')}</p>
+        </div>
+        <span className={`ml-auto px-2 py-0.5 rounded-full text-xs shrink-0 ${SHIP_STYLES[sh.status]}`}>{t(`db.shipStatuses.${sh.status}`, sh.status)}</span>
+        {next && (
+          <button disabled={statusMut.isPending} onClick={() => statusMut.mutate(next)}
+            className="px-3 py-1.5 text-xs bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white rounded transition-colors shrink-0">
+            {t(`db.shipNext.${next}`)}
+          </button>
+        )}
+        <button onClick={onClose} className="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-6 text-sm">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          {([['etd', sh.etd], ['atd', sh.atd], ['eta', sh.eta], ['ata', sh.ata]] as const).map(([k, v]) => (
+            <div key={k}><p className="text-slate-500">{t(`db.${k}`)}</p><p className="text-slate-200">{fmtDateOnly(v)}</p></div>
+          ))}
+        </div>
+
+        <section>
+          <h3 className={section}>{t('db.actualCosts')}</h3>
+          <div className="flex items-end gap-2">
+            <div className="flex-1"><label className="block text-xs text-slate-500 mb-1">{t('db.actualFreightUsd')}</label>
+              <input type="number" min="0" step="0.01" disabled={cleared} value={freightVal} onChange={e => setCosts(c => ({ ...c, freight: e.target.value }))} className={cls} /></div>
+            <div className="flex-1"><label className="block text-xs text-slate-500 mb-1">{t('db.actualInsuranceUsd')}</label>
+              <input type="number" min="0" step="0.01" disabled={cleared} value={insuranceVal} onChange={e => setCosts(c => ({ ...c, insurance: e.target.value }))} className={cls} /></div>
+            {!cleared && (
+              <button disabled={costsMut.isPending || (costs.freight === undefined && costs.insurance === undefined)} onClick={() => costsMut.mutate()}
+                className="px-3 py-2 text-xs bg-slate-600 hover:bg-slate-500 disabled:opacity-40 text-white rounded-lg">{t('common.save')}</button>
+            )}
+          </div>
+          {!cleared && <p className="text-slate-500 text-xs mt-1">{t('db.actualCostsHint')}</p>}
+        </section>
+
+        <section>
+          <h3 className={section}>{t('db.ordersOnBoard', { count: sh.orders.length })}</h3>
+          {sh.orders.length === 0 && <p className="text-slate-500 text-xs mb-2">{t('db.noOrdersOnBoard')}</p>}
+          <div className="divide-y divide-slate-700/50">
+            {sh.orders.map(o => (
+              <div key={o.order_id} className="flex items-center gap-2 py-2 text-xs">
+                <span className="text-white flex-1 truncate">{o.client_name}</span>
+                <span className={`px-2 py-0.5 rounded-full ${ORDER_STYLES[o.order_status]}`}>{o.order_status}</span>
+                {o.freight_share_pct != null && <span className="text-slate-400">{t('db.freightShare', { pct: Number(o.freight_share_pct) })}</span>}
+                <span className="text-orange-400 w-28 text-right">{fmtM(Number(o.quoted_total_ttd))}</span>
+              </div>
+            ))}
+          </div>
+          {!cleared && (
+            <div className="flex items-end gap-2 mt-2">
+              <div className="flex-1"><label className="block text-xs text-slate-500 mb-1">{t('db.addOrderToShipment')}</label>
+                <select value={addOrder.order_id} onChange={e => setAddOrder(a => ({ ...a, order_id: e.target.value }))} className={cls}>
+                  <option value="">{addable.length ? t('db.selectOrder') : t('db.noOrdersToAdd')}</option>
+                  {addable.map(o => <option key={o.id} value={o.id}>{o.client_name} · {o.status} · {fmtM(Number(o.quoted_total_ttd))}</option>)}
+                </select></div>
+              <div className="w-28"><label className="block text-xs text-slate-500 mb-1">{t('db.freightSharePct')}</label>
+                <input type="number" min="0" max="100" step="0.1" value={addOrder.share} onChange={e => setAddOrder(a => ({ ...a, share: e.target.value }))} placeholder={t('db.auto')} className={cls} /></div>
+              <button disabled={!addOrder.order_id || assignMut.isPending} onClick={() => assignMut.mutate()}
+                className="px-3 py-2 text-xs bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white rounded-lg">{t('db.addShort')}</button>
+            </div>
+          )}
+        </section>
+
+        <section>
+          <h3 className={section}>{t('db.customs')}</h3>
+          {!sh.customs ? (
+            <div className="space-y-2">
+              <p className="text-slate-500 text-xs">{t('db.customsHint')}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="block text-xs text-slate-500 mb-1">{t('db.declarationRef')}</label><input value={customs.declaration_ref} onChange={e => setCustoms(c => ({ ...c, declaration_ref: e.target.value }))} className={cls} /></div>
+                <div><label className="block text-xs text-slate-500 mb-1">{t('db.customsBroker')}</label><input value={customs.broker} onChange={e => setCustoms(c => ({ ...c, broker: e.target.value }))} className={cls} /></div>
+                <div><label className="block text-xs text-slate-500 mb-1">{t('db.actualCifUsd')}</label><input type="number" min="0" step="0.01" value={customs.cif} onChange={e => setCustoms(c => ({ ...c, cif: e.target.value }))} className={cls} /></div>
+                <div><label className="block text-xs text-slate-500 mb-1">{t('db.actualDutyTtd')}</label><input type="number" min="0" step="0.01" value={customs.duty} onChange={e => setCustoms(c => ({ ...c, duty: e.target.value }))} className={cls} /></div>
+                <div><label className="block text-xs text-slate-500 mb-1">{t('db.actualVatTtd')}</label><input type="number" min="0" step="0.01" value={customs.vat} onChange={e => setCustoms(c => ({ ...c, vat: e.target.value }))} className={cls} /></div>
+                <div><label className="block text-xs text-slate-500 mb-1">{t('common.notes')}</label><input value={customs.notes} onChange={e => setCustoms(c => ({ ...c, notes: e.target.value }))} className={cls} /></div>
+              </div>
+              <button disabled={!customsValid || customsMut.isPending} onClick={() => customsMut.mutate()}
+                className="px-3 py-2 text-xs bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white rounded-lg">{t('db.saveDeclaration')}</button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div><p className="text-slate-500">{t('db.declarationRef')}</p><p className="text-slate-200">{sh.customs.declaration_ref ?? '—'}</p></div>
+                <div><p className="text-slate-500">{t('db.actualCifUsd')}</p><p className="text-slate-200">USD {fmt.format(Number(sh.customs.actual_cif_usd))}</p></div>
+                <div><p className="text-slate-500">{t('db.actualDutyTtd')}</p><p className="text-slate-200">{fmtM(Number(sh.customs.actual_duty_ttd))}</p></div>
+                <div><p className="text-slate-500">{t('db.actualVatTtd')}</p><p className="text-slate-200">{fmtM(Number(sh.customs.actual_vat_ttd))}</p></div>
+              </div>
+              {sh.customs.cleared_at ? (
+                <p className="text-green-300 text-xs">{t('db.clearedOn', { date: fmtDate(sh.customs.cleared_at) })}</p>
+              ) : (
+                <div>
+                  <button disabled={clearMut.isPending || sh.orders.length === 0}
+                    onClick={() => { if (window.confirm(t('db.confirmClearCustoms', { count: sh.orders.length }))) clearMut.mutate() }}
+                    className="px-3 py-2 text-xs bg-green-700 hover:bg-green-600 disabled:opacity-40 text-white rounded-lg">{t('db.clearCustoms')}</button>
+                  {sh.orders.length === 0 && <p className="text-yellow-400 text-xs mt-1">{t('db.clearNeedsOrders')}</p>}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}
+
 function ShipmentsTab() {
   const { t } = useTranslation()
   const [showCreate, setShowCreate] = useState(false)
+  const [selected, setSelected] = useState<string | null>(null)
   const { data: shipments = [], isLoading } = useQuery({ queryKey: ['db-shipments'], queryFn: dbApi.getShipments })
 
   const headers = [
@@ -1213,7 +1472,8 @@ function ShipmentsTab() {
   ]
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex h-full">
+    <div className={`flex flex-col min-w-0 ${selected ? 'hidden lg:flex lg:w-[28rem] lg:shrink-0' : 'flex-1'}`}>
       <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
         <span className="text-slate-400 text-sm">
           {shipments.length} {t('db.shipment_count', { count: shipments.length })}
@@ -1237,7 +1497,7 @@ function ShipmentsTab() {
             </thead>
             <tbody>
               {shipments.map((sh: ShipmentSummary) => (
-                <tr key={sh.id} className="border-b border-slate-700/50 hover:bg-slate-700/20 transition-colors">
+                <tr key={sh.id} onClick={() => setSelected(sh.id)} className={`border-b border-slate-700/50 hover:bg-slate-700/20 transition-colors cursor-pointer ${selected === sh.id ? 'bg-slate-700/40' : ''}`}>
                   <td className="px-4 py-3">
                     <p className="text-white font-mono">{sh.container_ref ?? '—'}</p>
                     {sh.vessel_name && <p className="text-slate-400 text-xs">{sh.vessel_name}</p>}
@@ -1250,7 +1510,7 @@ function ShipmentsTab() {
                   <td className="px-4 py-3 text-slate-400 text-xs">{fmtDateOnly(sh.eta)}</td>
                   <td className="px-4 py-3 text-slate-300">{sh.order_count}</td>
                   <td className="px-4 py-3">
-                    <span className={`px-2 py-0.5 rounded-full text-xs ${SHIP_STYLES[sh.status]}`}>{sh.status}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-xs ${SHIP_STYLES[sh.status]}`}>{t(`db.shipStatuses.${sh.status}`, sh.status)}</span>
                   </td>
                 </tr>
               ))}
@@ -1259,6 +1519,12 @@ function ShipmentsTab() {
           </div>
         )}
       </div>
+    </div>
+      {selected && (
+        <div className="flex-1 border-l border-slate-700 bg-slate-800/50 overflow-hidden flex flex-col">
+          <ShipmentDetailPanel shipmentId={selected} onClose={() => setSelected(null)} />
+        </div>
+      )}
       {showCreate && <CreateShipmentModal onClose={() => setShowCreate(false)} />}
     </div>
   )
@@ -1322,7 +1588,8 @@ function ReconciliationsTab() {
                     {r.variance_ttd != null ? (
                       <span className={r.variance_ttd > 0 ? 'text-green-400' : r.variance_ttd < 0 ? 'text-red-400' : 'text-slate-400'}>
                         {r.variance_ttd > 0 ? '+' : ''}{fmtM(r.variance_ttd)}
-                        {r.variance_pct != null && ` (${r.variance_pct > 0 ? '+' : ''}${r.variance_pct.toFixed(1)}%)`}
+                        {/* NUMERIC arrives as a string, so convert before toFixed */}
+                        {r.variance_pct != null && ` (${Number(r.variance_pct) > 0 ? '+' : ''}${Number(r.variance_pct).toFixed(1)}%)`}
                       </span>
                     ) : '—'}
                   </td>

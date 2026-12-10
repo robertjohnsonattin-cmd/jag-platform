@@ -1,6 +1,5 @@
 // GET    /api/v1/finance/investments
 // POST   /api/v1/finance/investments
-// POST   /api/v1/finance/investments/import   — Path 2: direct JSON intake (array of holdings)
 // GET    /api/v1/finance/investments/:id
 // PATCH  /api/v1/finance/investments/:id
 
@@ -58,55 +57,6 @@ const UpdateInvestmentSchema = z.object({
   last_valued_at:        z.string().datetime().optional(),
   notes:                 z.string().max(2000).optional(),
 }).strict().refine(d => Object.keys(d).length > 0, { message: 'At least one field required.' });
-
-// ── POST /investments/import (Path 2 — direct JSON from local script) ─────────
-// Accepts an array of holdings so a single investment statement (e.g. JMMB portfolio
-// with multiple funds) can be imported in one call.
-
-const ImportInvestmentItemSchema = CreateInvestmentSchema.extend({
-  idempotency_key: z.string().min(1).max(200),
-});
-const ImportInvestmentsSchema = z.object({
-  items: z.array(ImportInvestmentItemSchema).min(1).max(100),
-}).strict();
-
-investmentsRouter.post('/import', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const parsed = ImportInvestmentsSchema.safeParse(req.body);
-    if (!parsed.success) { err(res, 422, 'VALIDATION_ERROR', 'items array is required (at least 1 holding).'); return; }
-    const { items } = parsed.data;
-    const { ownerId } = req.rlsCtx;
-
-    const client = await familyPool.connect();
-    const created: unknown[] = [];
-    try {
-      for (const b of items) {
-        const rec = await withOwnerRLS(client, req.rlsCtx, (c) =>
-          c.query(
-            `INSERT INTO fin_investments
-               (owner_id, owner_entity_id, account_id, investment_type, asset_name,
-                ticker_symbol, units_held, average_cost_per_unit, current_price,
-                currency, current_value_ttd, unrealised_gain_ttd, institution_name,
-                purchase_date, maturity_date, notes)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-             RETURNING *`,
-            [
-              ownerId, b.owner_entity_id, b.account_id ?? null,
-              b.investment_type, b.asset_name, b.ticker_symbol ?? null,
-              b.units_held ?? 0, b.average_cost_per_unit ?? null, b.current_price ?? null,
-              b.currency, b.current_value_ttd ?? null, b.unrealised_gain_ttd ?? null,
-              b.institution_name ?? null, b.purchase_date ?? null, b.maturity_date ?? null,
-              b.notes ?? null,
-            ],
-          ).then(r => r.rows[0]),
-        );
-        created.push(rec);
-      }
-      logger.info({ entity: 'FINANCE', action: 'INVESTMENTS_IMPORTED', user_id: ownerId, count: created.length, source: 'LOCAL_SCRIPT' });
-      ok(res, created, 201);
-    } finally { client.release(); }
-  } catch (e) { next(e); }
-});
 
 // ── GET /investments ──────────────────────────────────────────────────────────
 

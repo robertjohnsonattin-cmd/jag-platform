@@ -239,4 +239,31 @@ export const jabcoApi = {
     follow_up_date?: string
     photos?: string[]
   }) => api.post<import('../types/jabco').QualityInspection>(`/jabco/projects/${projectId}/quality-inspections`, body),
+
+  updateQualityInspection: (projectId: string, inspectionId: string, body: {
+    checklist_result?: 'PASS' | 'FAIL' | 'CONDITIONAL'
+    defects_noted?: string | null
+    follow_up_required?: boolean
+    follow_up_date?: string | null
+  }) => api.patch<import('../types/jabco').QualityInspection>(`/jabco/projects/${projectId}/quality-inspections/${inspectionId}`, body),
+
+  // ── Schedule (Gantt) ───────────────────────────────────────────────────────
+
+  getSchedule: (projectId: string) =>
+    api.get<import('../types/jabco').ScheduleTask[]>(`/jabco/projects/${projectId}/gantt`),
+
+  createScheduleTask: (projectId: string, body: {
+    task_name: string
+    planned_start: string
+    planned_end: string
+    predecessor_id?: string
+  }) => api.post<import('../types/jabco').ScheduleTask>(`/jabco/projects/${projectId}/gantt`, body),
+
+  updateScheduleTask: (projectId: string, taskId: string, body: {
+    planned_start?: string
+    planned_end?: string
+    actual_start?: string
+    actual_end?: string
+    completion_percentage?: number
+  }) => api.patch<import('../types/jabco').ScheduleTask>(`/jabco/projects/${projectId}/gantt/${taskId}`, body),
 }

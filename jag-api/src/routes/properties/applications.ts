@@ -280,40 +280,6 @@ applicationsRouter.post('/:id/decide', async (req: Request, res: Response, next:
   } catch (e) { next(e); }
 });
 
-// POST /api/v1/properties/applications/:id/send-lease-signed
-// Fires jag_onb_lease_ready template when tenancy agreement is sent to tenant for signing
-applicationsRouter.post('/:id/send-lease-signed', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const ownerId = req.rlsCtx.userId;
-    if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
-    const { id } = IdParam.parse(req.params);
-
-    const row = await withOwnerRLS(propertiesPool, ownerId, async client => {
-      const { rows } = await client.query(
-        `SELECT a.full_name, a.phone, u.unit_number, p.name AS property_name
-         FROM prop_applications a
-         JOIN prop_units u ON u.id = a.unit_id
-         LEFT JOIN prop_properties p ON p.id = u.property_id
-         WHERE a.id = $1 AND a.owner_id = $2 AND a.status = 'APPROVED'`,
-        [id, ownerId],
-      );
-      return rows[0] ?? null;
-    });
-    if (!row) return void res.status(404).json(err('Approved application not found', 'NOT_FOUND'));
-    if (!row.phone) return void res.status(400).json(err('No phone number on application', 'VALIDATION_ERROR'));
-
-    // NOTE: the jag_onb_lease_ready template now carries a "Review & Sign" URL button
-    // whose link comes from the Documenso signing submission. That submission is
-    // created by the canonical lease send-for-signing flow
-    // (properties.ts → POST /:propertyId/leases/:leaseId/send-for-signing), which
-    // also sends this template WITH the signing link. This endpoint has no signing
-    // submission, so it no longer sends the template (doing so would emit a broken
-    // button). Create + send the lease for signing from the Properties → Lease screen.
-    logger.info({ entity: 'PROPERTIES', action: 'WA_LEASE_SIGNED_NOOP', application_id: id, user_id: ownerId });
-    res.json(ok({ sent: false, reason: 'Use lease send-for-signing (creates the signing link + sends jag_onb_lease_ready).' }));
-  } catch (e) { next(e); }
-});
-
 // POST /:id/upload-doc — multipart/form-data (file + doc_type)
 applicationsRouter.post('/:id/upload-doc', docUpload.single('file'), async (req: Request, res: Response, next: NextFunction) => {
   try {

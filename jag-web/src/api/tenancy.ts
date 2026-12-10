@@ -41,8 +41,8 @@ export const tenancyApi = {
   sendWaReply: (id: string, body: string) =>
     api.post<void>(`/properties/enquiries/${id}/send-reply`, { body }),
 
-  sendAppLink: (id: string) =>
-    api.post<void>(`/properties/enquiries/${id}/send-app-link`, {}),
+  sendAppLink: (id: string, application_link: string) =>
+    api.post<void>(`/properties/enquiries/${id}/send-app-link`, { application_link }),
 
   /** Approve or reject a viewing request after reviewing its screening answers */
   screeningDecision: (id: string, decision: 'APPROVE' | 'REJECT') =>
@@ -128,7 +128,7 @@ export const tenancyApi = {
   recordPayment: (id: string, body: Row) =>
     api.post<Row>(`/properties/rent-schedule/${id}/record-payment`, body),
 
-  waiveRentPeriod: (id: string, body: { waive_reason: string }) =>
+  waiveRentPeriod: (id: string, body: { reason: string }) =>
     api.post<void>(`/properties/rent-schedule/${id}/waive`, body),
 
   /** Clears ocr_review_needed without recording a payment (false-positive OCR read). */
@@ -161,7 +161,7 @@ export const tenancyApi = {
   resolveTicket: (id: string, body: { resolution_notes: string; cost_ttd?: number }) =>
     api.post<Row>(`/properties/maintenance/${id}/resolve`, body),
 
-  recordSatisfaction: (id: string, body: { satisfaction_score: number }) =>
+  recordSatisfaction: (id: string, body: { tenant_satisfied: boolean; tenant_feedback?: string }) =>
     api.post<void>(`/properties/maintenance/${id}/satisfaction`, body),
 
   // ── Contractors ───────────────────────────────────────────

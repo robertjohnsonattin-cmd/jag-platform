@@ -8,8 +8,11 @@
 // POST   /api/v1/finance/paper-inbox/:id/link-expense   mark FILED against an expense the client just saved
 // DELETE /api/v1/finance/paper-inbox/:id                remove a paper (refused while it is a live expense's receipt)
 //
+// Scans arrive from this tab (phone camera, file picker, drag-and-drop) and from Quick Expense's
+// "Scan receipt". Papers on the PC go to C:\JAG\_INTAKE instead (digital-os), not here.
+//
 // One file per POST on purpose: the reader takes a few seconds per page, so the web tab
-// and the watcher send files one after another and show progress, instead of one long
+// sends files one after another and show progress, instead of one long
 // request that a proxy could time out. Nothing here posts to the GL — filing goes through
 // the normal expense flow (Quick Expense → create → submit → approve).
 
@@ -26,7 +29,7 @@ import {
   minioClient, ensureBucket, mediaObjectKey, getObjectStream, getObjectStat, deleteObject, BUCKET_RECEIPTS,
 } from '../../lib/minio';
 import { extractReceipt } from '../../lib/receipt-ocr';
-import { inboxColumns, archiveFileName, canDelete, canReopen, type InboxStatus } from '../../lib/paper-inbox';
+import { inboxColumns, canDelete, canReopen, type InboxStatus } from '../../lib/paper-inbox';
 
 export const paperInboxRouter = Router();
 
@@ -41,7 +44,6 @@ const upload = multer({
 const UUIDParam = z.object({ id: z.string().uuid() });
 
 const UploadFields = z.object({
-  source:              z.enum(['WEB', 'WATCHER']).default('WEB'),
   suggested_entity_id: z.string().uuid().optional(),
   note:                z.string().max(500).optional(),
 }).strict();
@@ -60,23 +62,16 @@ const PatchBody = z.object({
 
 const LinkBody = z.object({ expense_id: z.string().uuid() }).strict();
 
-const COLUMNS = `id, status, source, original_filename, mime_type, size_bytes, read_status, vendor, total,
+const COLUMNS = `id, status, original_filename, mime_type, size_bytes, read_status, vendor, total,
   currency, to_char(doc_date, 'YYYY-MM-DD') AS doc_date, summary, category, payment_hint, fuel_litres,
   confidence, suggested_entity_id, note, expense_id, filed_at, created_at, last_modified_at`;
 
-/** Adds the name the paper should be filed under on disk (used by the watcher and downloads). */
+/** NUMERIC columns arrive as strings from pg; the client wants numbers. */
 function present(row: Record<string, unknown>): Record<string, unknown> {
-  const total = row['total'] == null ? null : parseFloat(String(row['total']));
   return {
     ...row,
-    total,
+    total: row['total'] == null ? null : parseFloat(String(row['total'])),
     fuel_litres: row['fuel_litres'] == null ? null : parseFloat(String(row['fuel_litres'])),
-    suggested_filename: archiveFileName({
-      date: (row['doc_date'] as string | null) ?? null,
-      vendor: (row['vendor'] as string | null) ?? null,
-      total,
-      currency: (row['currency'] as string | null) ?? null,
-    }, String(row['original_filename'] ?? 'scan')),
   };
 }
 
@@ -125,13 +120,13 @@ paperInboxRouter.post('/', upload.single('file'), async (req: Request, res: Resp
       const row = await withOwnerRLS(client, req.rlsCtx, c =>
         c.query(
           `INSERT INTO fin_paper_inbox
-             (owner_id, source, original_filename, storage_bucket, storage_path, mime_type, size_bytes, file_sha256,
+             (owner_id, original_filename, storage_bucket, storage_path, mime_type, size_bytes, file_sha256,
               read_status, vendor, total, currency, doc_date, summary, category, payment_hint, fuel_litres, confidence,
               suggested_entity_id, note, last_modified_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
            ON CONFLICT (owner_id, file_sha256) DO NOTHING
            RETURNING ${COLUMNS}`,
-          [ownerId, fields.data.source, originalName, BUCKET_RECEIPTS, key, file.mimetype, file.size, sha,
+          [ownerId, originalName, BUCKET_RECEIPTS, key, file.mimetype, file.size, sha,
            cols.read_status, cols.vendor, cols.total, cols.currency, cols.doc_date, cols.summary, cols.category,
            cols.payment_hint, cols.fuel_litres, cols.confidence,
            fields.data.suggested_entity_id ?? null, fields.data.note ?? null, userId],
@@ -149,7 +144,7 @@ paperInboxRouter.post('/', upload.single('file'), async (req: Request, res: Resp
 
       logger.info({
         entity: 'PAPER_INBOX', action: 'UPLOADED', user_id: ownerId, record_id: row.id,
-        source: fields.data.source, bytes: file.size, read_status: cols.read_status,
+        bytes: file.size, read_status: cols.read_status,
       });
       ok(res, { duplicate: false, item: present(row) }, 201);
     } finally { client.release(); }

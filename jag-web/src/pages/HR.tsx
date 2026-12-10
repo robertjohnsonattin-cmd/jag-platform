@@ -1435,7 +1435,7 @@ function PerformanceTab({ entityId }: { entityId: string }) {
   async function handleAdd() {
     setSaving(true); setError('')
     try {
-      const payload = { ...form, review_year: parseInt(form.review_year), overall_rating: parseInt(form.overall_rating) || undefined, goals_met_rating: parseInt(form.goals_met_rating) || undefined, competency_rating: parseInt(form.competency_rating) || undefined, attendance_rating: parseInt(form.attendance_rating) || undefined }
+      const payload = { ...form, review_date: form.review_date || undefined, review_year: parseInt(form.review_year), overall_rating: parseInt(form.overall_rating) || undefined, goals_met_rating: parseInt(form.goals_met_rating) || undefined, competency_rating: parseInt(form.competency_rating) || undefined, attendance_rating: parseInt(form.attendance_rating) || undefined }
       await a.createReview(payload)
       setShowAdd(false); void qc.invalidateQueries({ queryKey: ['hr-reviews', entityId] })
     } catch (e: unknown) { setError((e as Error).message) }

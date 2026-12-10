@@ -2,7 +2,7 @@ import { tenantApi } from './client'
 import type {
   DBConfig, DBSupplier, DBProduct, DBClient, DBPricingTier,
   QuoteSummary, QuoteDetail, OrderSummary, OrderDetail,
-  ShipmentSummary, Reconciliation,
+  ShipmentSummary, ShipmentDetail, ShipmentStatus, Reconciliation,
 } from '../types/dragonbridge'
 
 // DragonBridge tenant UUID
@@ -58,8 +58,11 @@ export const dbApi = {
   getPricingTiers: (): Promise<DBPricingTier[]> =>
     client.get('/dragonbridge/pricing-tiers'),
 
-  createPricingTier: (data: { name: string; default_margin_pct: number; notes?: string }): Promise<DBPricingTier> =>
+  createPricingTier: (data: { name: string; default_margin_pct: number; description?: string }): Promise<DBPricingTier> =>
     client.post('/dragonbridge/pricing-tiers', data),
+
+  updatePricingTier: (id: string, data: { name?: string; default_margin_pct?: number; description?: string; is_active?: boolean }): Promise<DBPricingTier> =>
+    client.patch(`/dragonbridge/pricing-tiers/${id}`, data),
 
   // ── Clients ───────────────────────────────────────────────────────────────
 
@@ -118,6 +121,9 @@ export const dbApi = {
   acceptQuote: (id: string): Promise<{ quote_id: string; order_id: string }> =>
     client.patch(`/dragonbridge/quotes/${id}/accept`, {}),
 
+  expireQuote: (id: string): Promise<{ id: string; status: string }> =>
+    client.patch(`/dragonbridge/quotes/${id}/expire`, {}),
+
   cancelQuote: (id: string): Promise<{ id: string; status: string }> =>
     client.patch(`/dragonbridge/quotes/${id}/cancel`, {}),
 
@@ -156,10 +162,10 @@ export const dbApi = {
     client.post(`/dragonbridge/orders/${id}/invoices`, { invoice_type, idempotency_key, notes }),
 
   issueInvoice: (invoiceId: string): Promise<{ id: string; status: string }> =>
-    client.patch(`/dragonbridge/invoices/${invoiceId}/issue`, {}),
+    client.patch(`/dragonbridge/orders/invoices/${invoiceId}/issue`, {}),
 
   payInvoice: (invoiceId: string, payment_method: string, notes?: string): Promise<{ id: string; status: string }> =>
-    client.patch(`/dragonbridge/invoices/${invoiceId}/pay`, { payment_method, notes }),
+    client.patch(`/dragonbridge/orders/invoices/${invoiceId}/pay`, { payment_method, notes }),
 
   // ── Shipments ─────────────────────────────────────────────────────────────
 
@@ -173,8 +179,27 @@ export const dbApi = {
   }): Promise<{ id: string }> =>
     client.post('/dragonbridge/shipments', data),
 
-  updateShipment: (id: string, data: object): Promise<{ id: string }> =>
+  getShipment: (id: string): Promise<ShipmentDetail> =>
+    client.get(`/dragonbridge/shipments/${id}`),
+
+  updateShipment: (id: string, data: {
+    status?: Exclude<ShipmentStatus, 'CLEARED'>   // CLEARED only via clearCustoms
+    container_ref?: string; vessel_name?: string
+    etd?: string; eta?: string; atd?: string; ata?: string
+    actual_freight_usd?: number; actual_insurance_usd?: number
+    freight_forwarder?: string; notes?: string
+  }): Promise<{ id: string }> =>
     client.patch(`/dragonbridge/shipments/${id}`, data),
+
+  createCustoms: (shipmentId: string, data: {
+    declaration_ref?: string; actual_cif_usd: number; actual_duty_ttd: number; actual_vat_ttd: number
+    customs_broker?: string; notes?: string
+  }): Promise<{ id: string }> =>
+    client.post(`/dragonbridge/shipments/${shipmentId}/customs`, data),
+
+  // Shares freight/insurance/duty/VAT across the orders and opens a reconciliation per order.
+  clearCustoms: (shipmentId: string): Promise<unknown> =>
+    client.patch(`/dragonbridge/shipments/${shipmentId}/customs/clear`, {}),
 
   assignOrderToShipment: (shipmentId: string, order_id: string, freight_share_pct?: number): Promise<{ assigned: boolean }> =>
     client.post(`/dragonbridge/shipments/${shipmentId}/orders`, { order_id, freight_share_pct }),

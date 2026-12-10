@@ -5,8 +5,8 @@
 -- Quick Expense, one receipt per dialog, posting to the books on the spot — so a backlog
 -- never got entered. The Paper Inbox splits CAPTURE from FILING:
 --
---   1. Capture — a scan (phone photo, scanner PDF) is uploaded from the web tab or by the
---      local folder watcher (scripts/paper-inbox). The file goes to MinIO (jag-receipts),
+--   1. Capture — a scan (phone photo, scanner PDF) is uploaded from the web tab or from
+--      Quick Expense's "Scan receipt". The file goes to MinIO (jag-receipts),
 --      Gemini reads vendor/total/date/category once, and one row lands here as NEW.
 --   2. File    — later, in Finance → Paper Inbox, each NEW row opens Quick Expense already
 --      filled in; saving creates the expense and links this row (status FILED, expense_id).
@@ -26,7 +26,6 @@ CREATE TABLE fin_paper_inbox (
   id                  UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
   owner_id            UUID          NOT NULL,
   status              VARCHAR(10)   NOT NULL DEFAULT 'NEW' CHECK (status IN ('NEW','FILED','ARCHIVED')),
-  source              VARCHAR(10)   NOT NULL DEFAULT 'WEB' CHECK (source IN ('WEB','WATCHER')),
   original_filename   VARCHAR(255)  NOT NULL,
   storage_bucket      VARCHAR(63)   NOT NULL,
   storage_path        TEXT          NOT NULL,
@@ -47,7 +46,7 @@ CREATE TABLE fin_paper_inbox (
   fuel_litres         NUMERIC(10,2),
   confidence          VARCHAR(6)    CHECK (confidence IS NULL OR confidence IN ('HIGH','MEDIUM','LOW')),
 
-  -- Optional hint from the watcher folder ("this folder is JABCO") — pre-selects the entity.
+  -- Optional "whose expense" hint given at upload — pre-selects the entity when filing.
   suggested_entity_id UUID,
   note                VARCHAR(500),
 

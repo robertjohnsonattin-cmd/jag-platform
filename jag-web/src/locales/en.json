@@ -652,7 +652,8 @@
       "incidents": "Incidents",
       "quality": "Quality",
       "bonds": "Bonds",
-      "closeout": "Closeout"
+      "closeout": "Closeout",
+      "schedule": "Schedule"
     },
     "tasks": {
       "title": "Project Tasks",
@@ -884,7 +885,28 @@
     "equipmentLabel": "Equipment: ",
     "instructionsLabel": "Instructions: ",
     "issuesLabel": "Issues: ",
-    "workersCount": "{{count}} workers"
+    "workersCount": "{{count}} workers",
+    "editInspection": "Update inspection",
+    "followUpDate": "Follow-up date",
+    "scheduleHint": "Planned timeline for the job. Overdue lines are flagged in red.",
+    "addScheduleLine": "+ Add line",
+    "noSchedule": "No schedule yet",
+    "scheduleLine": "Line",
+    "planned": "Planned",
+    "actual": "Actual",
+    "progress": "Progress",
+    "after": "After",
+    "update": "Update",
+    "overdue": "overdue",
+    "scheduleLinePlaceholder": "e.g. Foundations, Block A",
+    "plannedStart": "Planned start",
+    "plannedEnd": "Planned end",
+    "startsAfter": "Starts after (optional)",
+    "endBeforeStart": "End date is before the start date.",
+    "lineActualStart": "Actually started",
+    "lineActualEnd": "Actually finished",
+    "percentDone": "% done",
+    "scheduleEditHint": "Entering a finish date sets the line to 100% unless you change it."
   },
   "insurance": {
     "title": "Insurance",
@@ -987,7 +1009,22 @@
       "OVERDUE": "Overdue",
       "WAIVED": "Waived",
       "DUE": "Due"
-    }
+    },
+    "settleBtn": "Settle",
+    "settleTitle": "Settle claim",
+    "amountReceived": "Amount the insurer paid (TTD)",
+    "dateReceived": "Date paid",
+    "amountSettled": "Settled",
+    "claimActions": {
+      "SUBMITTED": "Submitted",
+      "UNDER_REVIEW": "Under review",
+      "APPROVED": "Approved",
+      "REJECTED": "Rejected",
+      "WITHDRAWN": "Withdraw"
+    },
+    "rejectPrompt": "Mark this claim as rejected by the insurer? Reason (optional):",
+    "withdrawPrompt": "Withdraw this claim? Reason (optional):",
+    "statusFailed": "Couldn’t change the claim’s status. Try again."
   },
   "intercompany": {
     "title": "Intercompany",
@@ -1030,7 +1067,7 @@
     "chargesTab": "Charges",
     "consolidatedPL": "Consolidated P&L",
     "allStatuses": "All Statuses",
-    "workflowNote": "To post or eliminate a charge, use the GL → Journal Entries workflow to create the offsetting entries, then mark the charge via the API.",
+    "workflowNote": "Draft → Post (books it in both companies’ ledgers) → Eliminate (removes it from the group P&L).",
     "statuses": {
       "DRAFT": "Draft",
       "POSTED": "Posted (pending elimination)",
@@ -1050,20 +1087,32 @@
     "fromEntity": "From (billing entity)",
     "toEntity": "To (receiving entity)",
     "differentEntities": "From and To must be different entities.",
-    "createDraft": "Create (Draft)"
+    "createDraft": "Create (Draft)",
+    "postBtn": "Post",
+    "eliminateBtn": "Eliminate",
+    "postTitle": "Post charge to the books",
+    "postIntro": "Books {{amount}} in both ledgers: {{from}} earns it and is owed it; {{to}} spends it and owes it.",
+    "billingSide": "{{entity}} — charging",
+    "payingSide": "{{entity}} — paying",
+    "fromDebit": "Amount owed to it (asset account)",
+    "fromCredit": "Income account",
+    "toDebit": "Expense account",
+    "toCredit": "Amount it owes (liability account)",
+    "chooseAccount": "Choose an account…",
+    "noAccount": "{{entity}} has no {{kind}} account it can post to. Add one under Ledger → Chart of accounts first.",
+    "accountKinds": {
+      "ASSET": "asset",
+      "REVENUE": "income",
+      "EXPENSE": "expense",
+      "LIABILITY": "liability"
+    },
+    "eliminateTitle": "Eliminate from the group P&L",
+    "eliminateIntro": "Books a reversing entry of {{amount}} in the consolidated books, so this charge between your own companies no longer counts as group income or expense. Owner only; it can’t be undone here.",
+    "elimDebit": "Reverse the income in ({{entity}})",
+    "elimCredit": "Reverse the expense in ({{entity}})",
+    "actionFailed": "That didn’t go through. Try again."
   },
   "bankStatements": {
-    "dropzone": "Drag & drop bank statements here, or click to browse",
-    "dropzoneHint": "PDF, CSV, TXT — up to 20 MB each — multiple files supported",
-    "dropActive": "Drop files here",
-    "clearDone": "Clear done",
-    "upload": "Upload",
-    "uploading": "Uploading…",
-    "needAccount": "need account assignment",
-    "uploaded": "uploaded",
-    "failed": "failed",
-    "assignAccount": "assign account —",
-    "remove": "Remove",
     "processingHistory": "Processing History",
     "noJobs": "No jobs yet — drop some files above to get started.",
     "colFile": "File",
@@ -1074,9 +1123,9 @@
     "colSkipped": "Skipped",
     "colUploaded": "Uploaded",
     "colCompleted": "Completed",
-    "howItWorks": "How it works:",
-    "howItWorksDetail": "Uploaded files are queued and processed by the local Ollama AI batch at 02:00 each morning.",
-    "howItWorksDetail2": "Parsed transactions land in Finance → Transactions marked for review. To run immediately:",
+    "howItWorks": "Where statements come in.",
+    "howItWorksDetail": "Drop the statement (PDF or CSV) into C:\\JAG\\_INTAKE on the PC. It is read there, on the PC, and filed with your other documents.",
+    "howItWorksDetail2": "Then double-click send-to-jag.bat (in the digital-os tools folder): it shows what it found, asks which account if it can't tell from the account number, and the transactions land in Transactions for review. The list below is the history of statements uploaded here before 30 Nov 2026.",
     "statuses": {
       "PENDING": "Pending",
       "PROCESSING": "Processing",
@@ -1086,18 +1135,6 @@
     }
   },
   "documents": {
-    "twoPaths": "Two ways to import financial documents",
-    "path1Title": "Path 1 — Upload here:",
-    "path1Detail": "stored temporarily → Ollama extracts data overnight → you review and approve. File deleted after extraction.",
-    "path2Title": "Path 2 — Local script:",
-    "path2From": "from",
-    "dropzone": "Drag & drop loan, investment or insurance documents here, or click to browse",
-    "dropzoneHint": "PDF, CSV, TXT — up to 20 MB — Ollama will extract at 02:00 tonight",
-    "dropActive": "Drop files here",
-    "needDocType": "need document type",
-    "clearDone": "Clear done",
-    "upload": "Upload",
-    "uploading": "Uploading…",
     "docTypes": {
       "LOAN": "Loan / Mortgage Statement",
       "INVESTMENT": "Investment / Portfolio Statement",
@@ -1121,7 +1158,9 @@
     "approveImport": "Approve & Import",
     "deleteConfirm": "Delete this job without importing? This cannot be undone.",
     "importing": "Importing…",
-    "recordsCreated": "{{count}} record(s) created"
+    "recordsCreated": "{{count}} record(s) created",
+    "howItWorks": "Where loan, investment and insurance statements come in.",
+    "howItWorksDetail": "Drop the document into C:\\JAG\\_INTAKE on the PC. It is read there and filed with your other documents; then double-click send-to-jag.bat (in the digital-os tools folder) and it appears below, waiting for you to pick whose it is and approve it. Nothing is added to Loans, Investments or Insurance until you approve."
   },
   "chartOfAccounts": {
     "noAccounts": "No GL accounts. Add accounts to get started.",
@@ -1139,7 +1178,12 @@
     "colEntity": "Entity",
     "colNormal": "Normal",
     "colCurrency": "CCY",
-    "colDirectPost": "Direct Post"
+    "colDirectPost": "Direct Post",
+    "editTitle": "Edit account",
+    "allowDirect": "Allow posting directly to this account",
+    "activeLabel": "Active (offered in pickers)",
+    "switchOffNote": "Switching off hides it from pickers. Its history and balances stay.",
+    "showSwitchedOff": "Show switched-off accounts"
   },
   "journalEntries": {
     "all": "All",
@@ -1193,6 +1237,8 @@
     }
   },
   "propertiesPanel": {
+    "download": "Download",
+    "downloadFailed": "Could not download this document.",
     "addProperty": "Add Property",
     "propertyName": "Property Name *",
     "code": "Code *",
@@ -1963,7 +2009,57 @@
     "reconciliation_count_one": "reconciliation",
     "reconciliation_count_other": "reconciliations",
     "noReconciliations": "No reconciliations yet.",
-    "failed": "Failed."
+    "failed": "Failed.",
+    "expire": "Expire",
+    "confirmExpire": "Mark this quote expired? Use this when the client let the offer lapse (Cancel is for a quote you withdraw).",
+    "shipStatuses": {
+      "BOOKING": "Booking",
+      "LOADING": "Loading",
+      "IN_TRANSIT": "In transit",
+      "ARRIVED": "Arrived",
+      "CLEARED": "Cleared"
+    },
+    "shipNext": {
+      "LOADING": "→ Loading",
+      "IN_TRANSIT": "→ Departed",
+      "ARRIVED": "→ Arrived"
+    },
+    "noContainerRef": "No container ref",
+    "atd": "Departed",
+    "ata": "Arrived",
+    "actualCosts": "Actual costs",
+    "actualFreightUsd": "Freight (USD)",
+    "actualInsuranceUsd": "Insurance (USD)",
+    "actualCostsHint": "Shared across the orders on board when customs clears.",
+    "ordersOnBoard_one": "{{count}} order on board",
+    "ordersOnBoard_other": "{{count}} orders on board",
+    "noOrdersOnBoard": "No orders on this shipment yet.",
+    "addOrderToShipment": "Add an order",
+    "selectOrder": "Choose an order…",
+    "noOrdersToAdd": "No open orders to add",
+    "freightSharePct": "Freight share %",
+    "auto": "auto",
+    "freightShare": "{{pct}}% freight",
+    "addShort": "Add",
+    "customs": "Customs",
+    "customsHint": "Enter the figures from the customs entry once it is assessed.",
+    "declarationRef": "Declaration ref",
+    "customsBroker": "Broker",
+    "actualCifUsd": "CIF value (USD)",
+    "actualDutyTtd": "Duty (TTD)",
+    "actualVatTtd": "VAT (TTD)",
+    "saveDeclaration": "Save declaration",
+    "clearCustoms": "Clear customs",
+    "confirmClearCustoms_one": "Clear customs for this shipment? This shares freight, insurance, duty and VAT across its {{count}} order, opens its landed-cost check (Reconciliations), and creates its final invoice if it is within the variance limit. It can’t be undone here.",
+    "confirmClearCustoms_other": "Clear customs for this shipment? This shares freight, insurance, duty and VAT across its {{count}} orders, opens a landed-cost check for each (Reconciliations), and creates the final invoice for those within the variance limit. It can’t be undone here.",
+    "clearNeedsOrders": "Add the orders on this shipment before clearing.",
+    "clearedOn": "Cleared {{date}}",
+    "pricingTiersBtn": "Pricing tiers",
+    "pricingTiersTitle": "Pricing tiers",
+    "pricingTiersHint": "Margin bands you can put a client on. Switching a tier off keeps existing clients on it but stops it being offered.",
+    "noPricingTiers": "No pricing tiers yet.",
+    "tierMarginPct": "Margin %",
+    "addTier": "Add tier"
   },
   "nlcb": {
     "title": "NLCB Booth",
@@ -2081,7 +2177,32 @@
     "billerNameLabel": "Biller Name",
     "flatFeeTTD": "Flat Fee (TTD)",
     "colBiller": "Biller",
-    "colFlatFee": "Flat Fee per Transaction"
+    "colFlatFee": "Flat Fee per Transaction",
+    "tabExpenses": "Expenses",
+    "addExpense": "+ Add Expense",
+    "addExpenseTitle": "Add shop expense",
+    "amountTTD": "Amount (TTD)",
+    "vatIncluded": "VAT included (TTD)",
+    "paidTo": "Paid to (optional)",
+    "colAmount": "Amount",
+    "noExpenses": "No expenses recorded yet.",
+    "expenseCount_one": "{{count}} expense",
+    "expenseCount_other": "{{count}} expenses",
+    "unpaidExpenses_one": "{{count}} unpaid expense · {{total}}",
+    "unpaidExpenses_other": "{{count}} unpaid expenses · {{total}}",
+    "vatShort": "incl. VAT {{amount}}",
+    "payFailed": "Couldn’t mark it paid. Try again.",
+    "expenseCategories": {
+      "RENT": "Rent",
+      "UTILITY": "Utility",
+      "SUPPLIES": "Supplies",
+      "STAFF": "Staff",
+      "OTHER": "Other"
+    },
+    "expenseStatuses": {
+      "PENDING": "Unpaid",
+      "PAID": "Paid"
+    }
   },
   "ent": {
     "title": "JAG Entertainment",
@@ -2771,6 +2892,11 @@
     "yr": "yr"
   },
   "tenancy": {
+    "markComplete": "Mark complete",
+    "completedOn": "Completed {{date}}",
+    "completeFailed": "Could not mark this checklist complete.",
+    "confirmCompleteEntry": "Mark this move-in as done? The tenant will be sent the welcome pack on WhatsApp.",
+    "confirmCompleteExit": "Mark this move-out as done?",
     "tabs": {
       "docExpiry": "Doc Expiry",
       "enquiries": "Enquiries",
@@ -3414,8 +3540,7 @@
       "size": "{{size}} to store (photo was {{orig}})",
       "remove": "Remove photo",
       "saved": "Receipt saved ({{size}}, shrunk from {{orig}})",
-      "attachFailed": "Receipt photo could not be attached — add it from Expenses.",
-      "notAttachable": "This photo format can’t be stored — the expense is saved without it."
+      "alreadyFiled": "This receipt is already filed with another expense."
     }
   },
   "today": {
@@ -3478,5 +3603,10 @@
     "save": "Save rule",
     "alwaysFile": "Always file bank lines containing this the same way",
     "alsoFiled": "Saved. The new rule also filed {{count}} similar transaction(s)."
+  },
+  "refTable": {
+    "switchOff": "Switch off",
+    "switchOn": "Switch on",
+    "saveFailed": "Could not save. Please try again."
   }
 }

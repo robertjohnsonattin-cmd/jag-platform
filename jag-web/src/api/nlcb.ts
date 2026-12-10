@@ -76,6 +76,16 @@ export interface Settlement {
   created_at: string
 }
 
+export type NLCBExpenseCategory = 'RENT' | 'UTILITY' | 'SUPPLIES' | 'STAFF' | 'OTHER'
+
+// Amounts arrive as strings (Postgres NUMERIC).
+export interface NLCBExpense {
+  id: string; expense_date: string; category: NLCBExpenseCategory
+  description: string; amount: string; vat_amount: string
+  vendor_name: string | null; status: 'PENDING' | 'PAID'
+  paid_at: string | null; notes: string | null; created_at: string
+}
+
 export const nlcbApi = {
   // ── Reference data ────────────────────────────────────────────────────────
 
@@ -85,7 +95,7 @@ export const nlcbApi = {
   createGame: (data: { name: string; draw_frequency: string; commission_rate: number }): Promise<NLCBGame> =>
     client.post('/nlcb/games', data),
 
-  updateGame: (id: string, data: Partial<NLCBGame>): Promise<NLCBGame> =>
+  updateGame: (id: string, data: { name?: string; draw_frequency?: string; commission_rate?: number; is_active?: boolean }): Promise<NLCBGame> =>
     client.patch(`/nlcb/games/${id}`, data),
 
   getScratchGames: (): Promise<NLCBScratchGame[]> =>
@@ -94,11 +104,17 @@ export const nlcbApi = {
   createScratchGame: (data: { name: string; denomination: number; commission_rate: number }): Promise<NLCBScratchGame> =>
     client.post('/nlcb/scratch-games', data),
 
+  updateScratchGame: (id: string, data: { name?: string; denomination?: number; commission_rate?: number; is_active?: boolean }): Promise<NLCBScratchGame> =>
+    client.patch(`/nlcb/scratch-games/${id}`, data),
+
   getBillers: (): Promise<NLCBBiller[]> =>
     client.get('/nlcb/billers'),
 
   createBiller: (data: { name: string; flat_fee: number }): Promise<NLCBBiller> =>
     client.post('/nlcb/billers', data),
+
+  updateBiller: (id: string, data: { name?: string; flat_fee?: number; is_active?: boolean }): Promise<NLCBBiller> =>
+    client.patch(`/nlcb/billers/${id}`, data),
 
   // ── Sessions ──────────────────────────────────────────────────────────────
 
@@ -144,4 +160,18 @@ export const nlcbApi = {
 
   paySettlement: (id: string, data: { paid_amount: number; reference_number?: string; notes?: string; idempotency_key: string }): Promise<{ id: string }> =>
     client.patch(`/nlcb/settlements/${id}/pay`, data),
+
+  // ── Shop expenses ─────────────────────────────────────────────────────────
+
+  getExpenses: (): Promise<NLCBExpense[]> =>
+    client.get('/nlcb/expenses'),
+
+  createExpense: (data: {
+    expense_date: string; category: NLCBExpenseCategory; description: string
+    amount: number; vat_amount?: number; vendor_name?: string; notes?: string; idempotency_key: string
+  }): Promise<NLCBExpense> =>
+    client.post('/nlcb/expenses', data),
+
+  payExpense: (id: string, data: { notes?: string; idempotency_key: string }): Promise<NLCBExpense> =>
+    client.patch(`/nlcb/expenses/${id}/pay`, data),
 }

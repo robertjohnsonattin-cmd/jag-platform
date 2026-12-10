@@ -377,8 +377,8 @@ function ApproveModal({ expense, onClose, onDone }: { expense: Expense; onClose:
   const [creditId, setCreditId] = useState('')
 
   const { data: accounts = [] } = useQuery({
-    queryKey: ['gl', 'accounts'],
-    queryFn: () => glApi.getAccounts(),
+    queryKey: ['gl', 'accounts', 'active'],
+    queryFn: () => glApi.getAccounts({ is_active: 'true' }),
   })
 
   const entityAccounts = accounts.filter(a => a.owner_entity_id === expense.owner_entity_id)

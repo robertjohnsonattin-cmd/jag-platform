@@ -14,7 +14,7 @@
 
 import { Pool } from 'pg';
 import { withOwnerRLS, type RLSContext } from '../middleware/rls';
-import { readStatusOf, archiveFileName, inboxColumns, canDelete, canReopen } from '../lib/paper-inbox';
+import { readStatusOf, inboxColumns, canDelete, canReopen } from '../lib/paper-inbox';
 import type { ReceiptExtract } from '../lib/receipt-ocr';
 
 // ── Part 1: helpers ──────────────────────────────────────────────────────────
@@ -38,32 +38,6 @@ describe('paper inbox — read status', () => {
     expect(readStatusOf(extract({ total: null }))).toBe('UNCLEAR');
     expect(readStatusOf(extract({ date: null }))).toBe('UNCLEAR');
     expect(readStatusOf(extract({ looksLikeReceipt: false }))).toBe('UNCLEAR');
-  });
-});
-
-describe('paper inbox — archive file name', () => {
-  it('builds date_vendor_amount with the original extension', () => {
-    expect(archiveFileName({ date: '2026-11-14', vendor: 'Massy Stores', total: 1250, currency: 'TTD' }, 'IMG_2231.JPG'))
-      .toBe('2026-11-14_Massy-Stores_1250.00.jpg');
-  });
-  it('adds the currency only when it is not TTD', () => {
-    expect(archiveFileName({ date: '2026-01-02', vendor: 'Amazon', total: 19.9, currency: 'USD' }, 'scan.pdf'))
-      .toBe('2026-01-02_Amazon_USD19.90.pdf');
-  });
-  it('strips characters Windows will not allow and caps the vendor length', () => {
-    const name = archiveFileName({ date: '2026-03-04', vendor: 'T&TEC: "Bill"/<March>?*|', total: 412.5, currency: 'TTD' }, 'a.png');
-    expect(name).toBe('2026-03-04_T-TEC-Bill-March_412.50.png');
-    expect(name).not.toMatch(/[<>:"/\\|?*]/);
-    const long = archiveFileName({ date: '2026-03-04', vendor: 'X'.repeat(200), total: 1, currency: 'TTD' }, 'a.png');
-    expect(long.length).toBeLessThan(80);
-  });
-  it('falls back to "undated"/"unknown" and keeps the original stem when nothing was read', () => {
-    expect(archiveFileName({ date: null, vendor: null, total: null, currency: null }, 'IMG_9.jpeg'))
-      .toBe('undated_unknown_IMG-9.jpeg');
-  });
-  it('defaults the extension when the original had none', () => {
-    expect(archiveFileName({ date: '2026-03-04', vendor: 'WASA', total: 90, currency: 'TTD' }, 'noext'))
-      .toBe('2026-03-04_WASA_90.00.bin');
   });
 });
 

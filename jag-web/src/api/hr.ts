@@ -80,12 +80,12 @@ function makeHrApi(entityId?: string) {
       a.get<{ run: HrPayrollRun; entry: HrPayrollEntry; employee: HrEmployee }>(`/hr/payroll/runs/${runId}/payslip/${empId}`),
 
     // Performance reviews
-    getReviews: (params?: object)     => a.get<HrPerformanceReview[]>(`/hr/performance/reviews${qs(params)}`),
-    createReview: (d: object)         => a.post<HrPerformanceReview>('/hr/performance/reviews', d),
-    updateReview: (id: string, d: object) => a.patch<HrPerformanceReview>(`/hr/performance/reviews/${id}`, d),
-    submitReview: (id: string)        => a.patch<HrPerformanceReview>(`/hr/performance/reviews/${id}/submit`, {}),
-    acknowledgeReview: (id: string)   => a.patch<HrPerformanceReview>(`/hr/performance/reviews/${id}/acknowledge`, {}),
-    deleteReview: (id: string)        => a.delete<{ id: string }>(`/hr/performance/reviews/${id}`),
+    getReviews: (params?: object)     => a.get<HrPerformanceReview[]>(`/hr/performance${qs(params)}`),
+    createReview: (d: object)         => a.post<HrPerformanceReview>('/hr/performance', d),
+    updateReview: (id: string, d: object) => a.patch<HrPerformanceReview>(`/hr/performance/${id}`, d),
+    submitReview: (id: string)        => a.patch<HrPerformanceReview>(`/hr/performance/${id}/submit`, {}),
+    acknowledgeReview: (id: string)   => a.patch<HrPerformanceReview>(`/hr/performance/${id}/acknowledge`, {}),
+    deleteReview: (id: string)        => a.delete<{ id: string }>(`/hr/performance/${id}`),
 
     // Training types
     getTrainingTypes: ()              => a.get<HrTrainingType[]>('/hr/training/types'),
@@ -115,14 +115,12 @@ function makeHrApi(entityId?: string) {
     createApplication: (d: object)    => a.post<HrJobApplication>('/hr/recruitment/applications', d),
     updateApplication: (id: string, d: object) => a.patch<HrJobApplication>(`/hr/recruitment/applications/${id}`, d),
     advanceApplication: (id: string)  => a.post<HrJobApplication>(`/hr/recruitment/applications/${id}/advance`, {}),
-    rejectApplication: (id: string, d: object) => a.post<HrJobApplication>(`/hr/recruitment/applications/${id}/reject`, d),
     hireApplicant: (id: string, d: object) => a.post<HrJobApplication>(`/hr/recruitment/applications/${id}/hire`, d),
 
     // Recruitment — interviews
     getInterviews: (params?: object)  => a.get<HrInterview[]>(`/hr/recruitment/interviews${qs(params)}`),
     createInterview: (d: object)      => a.post<HrInterview>('/hr/recruitment/interviews', d),
     updateInterview: (id: string, d: object) => a.patch<HrInterview>(`/hr/recruitment/interviews/${id}`, d),
-    deleteInterview: (id: string)     => a.delete<{ id: string }>(`/hr/recruitment/interviews/${id}`),
 
     // Attendance — timesheets
     getTimesheets: (params?: object)  => a.get<HrTimesheet[]>(`/hr/attendance/timesheets${qs(params)}`),

@@ -7,7 +7,6 @@ export type PaperStatus = 'NEW' | 'FILED' | 'ARCHIVED'
 export interface PaperItem {
   id: string
   status: PaperStatus
-  source: 'WEB' | 'WATCHER'
   original_filename: string
   mime_type: string
   size_bytes: number
@@ -26,7 +25,6 @@ export interface PaperItem {
   expense_id: string | null
   filed_at: string | null
   created_at: string
-  suggested_filename: string
 }
 
 export interface PaperList {
@@ -63,7 +61,6 @@ export const paperInboxApi = {
   upload: (file: Blob, fileName: string) => {
     const fd = new FormData()
     fd.append('file', file, fileName)
-    fd.append('source', 'WEB')
     return api.postForm<{ duplicate: boolean; item: PaperItem }>('/finance/paper-inbox', fd)
   },
 

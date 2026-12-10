@@ -22,6 +22,7 @@ import { sendTemplate } from '../../lib/whatsapp';
 import { BUCKET_PHOTOS, getPresignedPutUrl, getPresignedGetUrl, deleteObject, mediaObjectKey } from '../../lib/minio';
 import { CURRENT_SQL } from '../../lib/lease-stages';
 import { unitStateJoin, unitStateTx, notListableReason, ttDateLabel } from '../../lib/unit-status';
+import { geminiUrl } from '../../lib/gemini';
 
 export const listingRouter = Router({ mergeParams: true });
 
@@ -83,10 +84,7 @@ async function sendSmsViaTwilio(to: string, message: string): Promise<void> {
   const sid  = process.env.TWILIO_ACCOUNT_SID;
   const auth = process.env.TWILIO_AUTH_TOKEN;
   const from = process.env.TWILIO_FROM_NUMBER;
-  if (!sid || !auth || !from) {
-    logger.warn({ entity: 'PROPERTIES', action: 'SMS_SKIP', reason: 'Twilio env vars not configured' });
-    return;
-  }
+  if (!sid || !auth || !from) throw Object.assign(new Error('SMS is not set up (Twilio settings missing).'), { notConfigured: true });
   const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
     method: 'POST',
     headers: {
@@ -98,8 +96,12 @@ async function sendSmsViaTwilio(to: string, message: string): Promise<void> {
   if (!res.ok) {
     const body = await res.text();
     logger.error({ entity: 'PROPERTIES', action: 'SMS_ERROR', status: res.status, body });
+    throw new Error(`Twilio HTTP ${res.status}`);
   }
 }
+
+const smsConfigured = () =>
+  !!(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM_NUMBER);
 
 listingRouter.post('/list', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -243,7 +245,6 @@ listingRouter.post('/suggest-price', async (req: Request, res: Response, next: N
 
     const geminiKey = process.env.GEMINI_API_KEY;
     if (!geminiKey) return void res.status(503).json(err('GEMINI_API_KEY not configured', 'CONFIG_ERROR'));
-    const geminiModel = process.env.GEMINI_MODEL ?? 'gemini-2.0-flash';
 
     const prompt = `You are a Trinidad & Tobago real estate expert. Suggest a monthly rent range in TTD for this residential unit:
 - Location: ${unit.address_line1 ?? 'Trinidad'}, ${unit.city ?? ''}
@@ -259,7 +260,7 @@ ${(comparables as Array<Record<string, unknown>>).length > 0
 Base your suggestion on current Trinidad rental market conditions.`;
 
     const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`,
+      geminiUrl(geminiKey),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -320,6 +321,9 @@ listingRouter.post('/sms-broadcast', async (req: Request, res: Response, next: N
     if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
     const { id } = IdParam.parse(req.params);
     const { contacts } = SmsSchema.parse(req.body);
+    if (!smsConfigured()) {
+      return void res.status(503).json(err('SMS is not set up yet: it needs a Twilio account (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER).', 'SMS_NOT_CONFIGURED'));
+    }
 
     const unit = await withOwnerRLS(propertiesPool, ownerId, async client => {
       const { rows } = await client.query(
@@ -345,7 +349,9 @@ listingRouter.post('/sms-broadcast', async (req: Request, res: Response, next: N
     const area = `${unit.city ?? 'Trin'}`;
     const unitType = unit.unit_type ?? 'Apt';
     const slug = unit.booking_slug ?? id;
-    const msg = `FOR RENT: ${beds}BR ${unitType} ${area}. TTD$${rent}/mo. ${unit.wasa_included ? 'WASA incl.' : 'Util excl.'} View: ${bookingBase}/${slug} JAG Properties +18681234567`.slice(0, 160);
+    // Contact number comes from the same setting the WhatsApp messages use; never a placeholder.
+    const contact = process.env.JAG_MANAGER_PHONE ? ` ${process.env.JAG_MANAGER_PHONE}` : '';
+    const msg = `FOR RENT: ${beds}BR ${unitType} ${area}. TTD$${rent}/mo. ${unit.wasa_included ? 'WASA incl.' : 'Util excl.'} View: ${bookingBase}/${slug} JAG Properties${contact}`.slice(0, 160);
 
     let sent = 0;
     for (const phone of contacts) {

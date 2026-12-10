@@ -1,4 +1,5 @@
 import { logger } from './logger';
+import { readImageAsJson, baseMime } from './gemini';
 
 // Reads a photo of a till receipt / bill / invoice and returns the fields the
 // Quick Expense sheet needs. Same Gemini call shape as rent-payment-ocr.ts.
@@ -48,65 +49,28 @@ const PROMPT = `This is a photo or scan of a purchase receipt, till slip, bill o
 - confidence: "HIGH" if total and date are both clearly legible, "MEDIUM" if one is uncertain, "LOW" if blurry, cropped or ambiguous.`;
 
 export async function extractReceipt(buffer: Buffer, mimeType: string): Promise<ReceiptExtract | null> {
-  const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) {
-    logger.warn({ entity: 'RECEIPT_OCR', action: 'SKIP', reason: 'GEMINI_API_KEY not configured' });
+  const base = baseMime(mimeType, SUPPORTED_MIME);
+  if (!base) {
+    logger.info({ entity: 'RECEIPT_OCR', action: 'SKIP', reason: 'unsupported mime', mime: mimeType });
     return null;
   }
-  const base = (mimeType.split(';')[0] ?? mimeType).toLowerCase();
-  if (!SUPPORTED_MIME.has(base)) {
-    logger.info({ entity: 'RECEIPT_OCR', action: 'SKIP', reason: 'unsupported mime', mime: base });
-    return null;
-  }
-
-  const geminiModel = process.env.GEMINI_MODEL ?? 'gemini-2.0-flash';
-  let geminiRes: Response;
-  try {
-    geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [
-            { text: PROMPT },
-            { inlineData: { mimeType: base, data: buffer.toString('base64') } },
-          ] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                vendor:       { type: 'STRING', nullable: true },
-                total:        { type: 'NUMBER', nullable: true },
-                currency:     { type: 'STRING', nullable: true },
-                date:         { type: 'STRING', nullable: true },
-                summary:      { type: 'STRING', nullable: true },
-                category:     { type: 'STRING', enum: [...RECEIPT_CATEGORIES] },
-                payment_hint: { type: 'STRING', nullable: true, enum: ['CASH', 'CARD'] },
-                fuel_litres:  { type: 'NUMBER', nullable: true },
-                is_receipt:   { type: 'BOOLEAN' },
-                confidence:   { type: 'STRING', enum: ['HIGH', 'MEDIUM', 'LOW'] },
-              },
-              required: ['is_receipt', 'confidence', 'category'],
-            },
-          },
-        }),
-      },
-    );
-  } catch (e) {
-    logger.error({ entity: 'RECEIPT_OCR', action: 'GEMINI_FETCH_FAILED', error_message: (e as Error).message });
-    return null;
-  }
-
-  if (!geminiRes.ok) {
-    logger.error({ entity: 'RECEIPT_OCR', action: 'GEMINI_ERROR', status: geminiRes.status, body: (await geminiRes.text()).slice(0, 500) });
-    return null;
-  }
-
-  type GeminiResp = { candidates?: Array<{ content: { parts: Array<{ text: string }> } }> };
-  const data = (await geminiRes.json()) as GeminiResp;
-  const raw = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+  const raw = await readImageAsJson('RECEIPT_OCR', PROMPT, { buffer, mimeType: base }, {
+    type: 'OBJECT',
+    properties: {
+      vendor:       { type: 'STRING', nullable: true },
+      total:        { type: 'NUMBER', nullable: true },
+      currency:     { type: 'STRING', nullable: true },
+      date:         { type: 'STRING', nullable: true },
+      summary:      { type: 'STRING', nullable: true },
+      category:     { type: 'STRING', enum: [...RECEIPT_CATEGORIES] },
+      payment_hint: { type: 'STRING', nullable: true, enum: ['CASH', 'CARD'] },
+      fuel_litres:  { type: 'NUMBER', nullable: true },
+      is_receipt:   { type: 'BOOLEAN' },
+      confidence:   { type: 'STRING', enum: ['HIGH', 'MEDIUM', 'LOW'] },
+    },
+    required: ['is_receipt', 'confidence', 'category'],
+  });
+  if (raw === null) return null;
 
   try {
     const p = JSON.parse(raw) as {

@@ -7,6 +7,7 @@ import { tenancyApi } from '../../api/tenancy'
 import { financeApi } from '../../api/finance'
 import { expensesApi } from '../../api/expenses'
 import { filesApi } from '../../api/files'
+import { api } from '../../api/client'
 import { useAuth } from '../../auth/AuthProvider'
 import { fmtTTD, fmtDate } from '../../lib/entities'
 import FileUpload from '../ui/FileUpload'
@@ -3255,13 +3256,16 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                       <p className="text-xs text-slate-600 mt-0.5">{fmtDate(d.created_at)}</p>
                     </div>
                     <div className="flex gap-2 shrink-0">
-                      <a
-                        href={`/api/v1/files/download?bucket=jag-documents&key=${encodeURIComponent(d.minio_object_key)}`}
-                        target="_blank" rel="noreferrer"
+                      {/* A plain link can't carry the sign-in token, so the API refused it. */}
+                      <button
+                        onClick={() => {
+                          api.download(`/files/download?bucket=jag-documents&key=${encodeURIComponent(d.minio_object_key)}`, d.file_name)
+                            .catch(() => alert(t('propertiesPanel.downloadFailed', 'Could not download this document.')))
+                        }}
                         className="text-xs px-2 py-1 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors"
                       >
-                        Download
-                      </a>
+                        {t('propertiesPanel.download', 'Download')}
+                      </button>
                       <button
                         onClick={() => {
                           if (confirm('Delete this document?')) {

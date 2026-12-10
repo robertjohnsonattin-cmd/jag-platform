@@ -316,36 +316,46 @@ export interface DepreciationEntry {
 
 // ── VMS extended types ────────────────────────────────────────────────────────
 
-export type WorkOrderType   = 'CORRECTIVE' | 'PREVENTIVE' | 'INSPECTION' | 'BODYWORK' | 'OTHER'
-export type WorkOrderStatus = 'OPEN' | 'IN_PROGRESS' | 'AWAITING_PARTS' | 'COMPLETE' | 'CANCELLED'
-export type WorkOrderItemType = 'PART' | 'LABOUR' | 'CONSUMABLE' | 'SUBLET'
-export type PMIntervalType   = 'DAYS' | 'KM' | 'HOURS'
-export type ComplianceDocType = 'MOT' | 'ROADWORTHY' | 'FIRE_EXTINGUISHER' | 'FIRST_AID' | 'THIRD_PARTY_CERT' | 'DRIVER_LICENSE_COPY' | 'ROAD_LICENCE' | 'OTHER'
+// These mirror jag_commercial 031 (work orders, PM schedules) and 033 (compliance
+// docs) and the Zod schemas in jag-api routes/ims/vms-*.ts. They were written
+// against an older draft and every save failed until 2026-12-09.
+export type WorkOrderType     = 'PREVENTIVE' | 'CORRECTIVE' | 'EMERGENCY'
+export type WorkOrderStatus   = 'OPEN' | 'IN_PROGRESS' | 'AWAITING_PARTS' | 'COMPLETE' | 'CANCELLED'
+export type WorkOrderItemType = 'PARTS' | 'LABOUR' | 'MISC'
+export type PMTriggerType     = 'DATE' | 'MILEAGE' | 'ENGINE_HOURS'
+export type ComplianceDocType =
+  | 'CERTIFICATE_OF_FITNESS' | 'INSURANCE_CERTIFICATE' | 'ROAD_TAX' | 'CUSTOMS_RELEASE'
+  | 'IMPORT_PERMIT' | 'TITLE' | 'TYRE_CERT' | 'OTHER'
 
 export interface WorkOrderItem {
   id: string
   work_order_id: string
   item_type: WorkOrderItemType
   description: string
-  quantity: number
-  unit_cost: string
-  line_total: string
+  qty: string
+  unit_cost_ttd: string
+  total_ttd: string
+  ims_item_id: string | null
+  created_at: string
 }
 
 export interface WorkOrder {
   id: string
-  vehicle_id: string
   wo_number: string
   wo_type: WorkOrderType
   status: WorkOrderStatus
   description: string
-  opened_date: string
-  closed_date: string | null
-  mileage_at_open: number | null
-  mechanic_name: string | null
-  workshop_name: string | null
-  total_labour_cost: string
-  total_parts_cost: string
+  scheduled_date: string | null
+  started_at: string | null
+  completed_at: string | null
+  vendor_name: string | null
+  vendor_ref: string | null
+  odometer_at_service: number | null
+  engine_hours_at_service: string | null
+  total_parts_cost_ttd: string
+  total_labour_cost_ttd: string
+  total_cost_ttd: string
+  pm_schedule_id: string | null
   notes: string | null
   created_at: string
   last_modified_at: string
@@ -355,13 +365,18 @@ export interface WorkOrder {
 export interface PMSchedule {
   id: string
   vehicle_id: string
-  task_name: string
-  interval_type: PMIntervalType
-  interval_value: number
+  schedule_name: string
+  trigger_type: PMTriggerType
+  interval_days: number | null
+  interval_km: number | null
+  interval_hours: string | null
   last_done_date: string | null
   last_done_km: number | null
+  last_done_hours: string | null
   next_due_date: string | null
   next_due_km: number | null
+  next_due_hours: string | null
+  is_overdue: boolean
   is_active: boolean
   notes: string | null
   created_at: string
@@ -414,16 +429,17 @@ export interface VehicleTCO {
 
 export interface ComplianceDoc {
   id: string
-  vehicle_id: string
   doc_type: ComplianceDocType
+  title: string
   doc_number: string | null
-  issued_by: string | null
+  issuing_authority: string | null
   issue_date: string | null
   expiry_date: string | null
-  is_expired: boolean
-  is_expiring_soon: boolean
-  file_path: string | null
+  has_file: boolean
+  reminder_sent_at: string | null
   notes: string | null
+  expiry_status: 'CURRENT' | 'EXPIRING_SOON' | 'EXPIRED' | null
+  days_until_expiry: number | null
   last_modified_at: string
   created_at: string
 }

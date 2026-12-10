@@ -1,4 +1,5 @@
 import { logger } from './logger';
+import { readImageAsJson, baseMime } from './gemini';
 import { getPaymentDetails } from './payment-config';
 
 export interface PaymentSlipExtract {
@@ -40,62 +41,25 @@ function buildPrompt(): string {
 // null the same as a LOW-confidence read: never auto-post, always fall back to
 // owner review.
 export async function extractPaymentSlip(buffer: Buffer, mimeType: string): Promise<PaymentSlipExtract | null> {
-  const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) {
-    logger.warn({ entity: 'RENT_OCR', action: 'SKIP', reason: 'GEMINI_API_KEY not configured' });
+  const base = baseMime(mimeType, SUPPORTED_MIME);
+  if (!base) {
+    logger.info({ entity: 'RENT_OCR', action: 'SKIP', reason: 'unsupported mime', mime: mimeType });
     return null;
   }
-  const base = (mimeType.split(';')[0] ?? mimeType).toLowerCase();
-  if (!SUPPORTED_MIME.has(base)) {
-    logger.info({ entity: 'RENT_OCR', action: 'SKIP', reason: 'unsupported mime', mime: base });
-    return null;
-  }
-
-  const geminiModel = process.env.GEMINI_MODEL ?? 'gemini-2.0-flash';
-  let geminiRes: Response;
-  try {
-    geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [
-            { text: buildPrompt() },
-            { inlineData: { mimeType: base, data: buffer.toString('base64') } },
-          ] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                amount_ttd:      { type: 'NUMBER', nullable: true },
-                payment_date:    { type: 'STRING', nullable: true },
-                reference:       { type: 'STRING', nullable: true },
-                is_payment_slip: { type: 'BOOLEAN' },
-                confidence:      { type: 'STRING', enum: ['HIGH', 'MEDIUM', 'LOW'] },
-                recipient_name:  { type: 'STRING', nullable: true },
-                payee_match:     { type: 'STRING', enum: ['MATCH', 'MISMATCH', 'UNKNOWN'] },
-              },
-              required: ['is_payment_slip', 'confidence', 'payee_match'],
-            },
-          },
-        }),
-      },
-    );
-  } catch (e) {
-    logger.error({ entity: 'RENT_OCR', action: 'GEMINI_FETCH_FAILED', error_message: (e as Error).message });
-    return null;
-  }
-
-  if (!geminiRes.ok) {
-    logger.error({ entity: 'RENT_OCR', action: 'GEMINI_ERROR', status: geminiRes.status, body: await geminiRes.text() });
-    return null;
-  }
-
-  type GeminiResp = { candidates?: Array<{ content: { parts: Array<{ text: string }> } }> };
-  const data = (await geminiRes.json()) as GeminiResp;
-  const raw = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+  const raw = await readImageAsJson('RENT_OCR', buildPrompt(), { buffer, mimeType: base }, {
+    type: 'OBJECT',
+    properties: {
+      amount_ttd:      { type: 'NUMBER', nullable: true },
+      payment_date:    { type: 'STRING', nullable: true },
+      reference:       { type: 'STRING', nullable: true },
+      is_payment_slip: { type: 'BOOLEAN' },
+      confidence:      { type: 'STRING', enum: ['HIGH', 'MEDIUM', 'LOW'] },
+      recipient_name:  { type: 'STRING', nullable: true },
+      payee_match:     { type: 'STRING', enum: ['MATCH', 'MISMATCH', 'UNKNOWN'] },
+    },
+    required: ['is_payment_slip', 'confidence', 'payee_match'],
+  });
+  if (raw === null) return null;
 
   try {
     const parsed = JSON.parse(raw) as {

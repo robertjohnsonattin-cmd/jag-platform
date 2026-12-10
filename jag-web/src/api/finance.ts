@@ -216,7 +216,7 @@ export const financeApi = {
   }) => api.post<InsurancePremium>(`/finance/insurance/policies/${policyId}/premiums`, data),
 
   markPremiumPaid: (id: string, data: {
-    paid_date: string; payment_method?: string; notes?: string; idempotency_key: string
+    paid_date: string; payment_method?: string
   }) => api.post<InsurancePremium>(`/finance/insurance/premiums/${id}/mark-paid`, data),
 
   getClaims: (policyId: string) =>
@@ -227,8 +227,13 @@ export const financeApi = {
     claimed_amount_ttd: number; claim_reference?: string; notes?: string; idempotency_key: string
   }) => api.post<InsuranceClaim>(`/finance/insurance/policies/${policyId}/claims`, data),
 
+  updateClaim: (id: string, data: {
+    status?: 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'
+    claim_reference?: string; description?: string; notes?: string
+  }) => api.patch<InsuranceClaim>(`/finance/insurance/claims/${id}`, data),
+
   settleClaim: (id: string, data: {
-    settled_amount_ttd: number; settlement_date: string; notes?: string; idempotency_key: string
+    settled_amount_ttd: number; settlement_date: string; notes?: string
   }) => api.post<InsuranceClaim>(`/finance/insurance/claims/${id}/settle`, data),
 
   getCharges: (params?: {
@@ -254,8 +259,16 @@ export const financeApi = {
   postCharge: (id: string, data: {
     from_gl_debit_account_id: string; from_gl_credit_account_id: string
     to_gl_debit_account_id: string; to_gl_credit_account_id: string
-    idempotency_key: string; notes?: string
-  }) => api.post<IntercompanyCharge>(`/finance/intercompany/charges/${id}/post`, data),
+    idempotency_key: string
+  }) => {
+    // The server books one journal entry per side, each with its own key.
+    const { idempotency_key, ...accounts } = data
+    return api.post<IntercompanyCharge>(`/finance/intercompany/charges/${id}/post`, {
+      ...accounts,
+      from_idempotency_key: `${idempotency_key}:from`,
+      to_idempotency_key:   `${idempotency_key}:to`,
+    })
+  },
 
   eliminateCharge: (id: string, data: {
     elim_debit_account_id: string; elim_credit_account_id: string
@@ -273,14 +286,6 @@ export const financeApi = {
 
   // ── Bank Statements ──────────────────────────────────────────────────────────
 
-  uploadBankStatement: (file: File, account_id: string, idempotency_key: string) => {
-    const form = new FormData()
-    form.append('statement', file)
-    form.append('account_id', account_id)
-    form.append('idempotency_key', idempotency_key)
-    return api.postForm<BankStatementJob>('/finance/bank-statements/upload', form)
-  },
-
   getBankStatementJobs: (params?: { account_id?: string; status?: string; limit?: number; offset?: number }) => {
     const qs = params
       ? '?' + new URLSearchParams(Object.fromEntries(
@@ -292,14 +297,6 @@ export const financeApi = {
 
   deleteBankStatementJob: (id: string) =>
     api.delete<{ deleted: boolean }>(`/finance/bank-statements/${id}`),
-
-  uploadDocumentJob: (file: File, doc_type: string, idempotency_key: string) => {
-    const form = new FormData()
-    form.append('document', file)
-    form.append('doc_type', doc_type)
-    form.append('idempotency_key', idempotency_key)
-    return api.postForm<DocumentJob>('/finance/document-jobs/upload', form)
-  },
 
   getDocumentJobs: (params?: { doc_type?: string; status?: string; limit?: number; offset?: number }) => {
     const qs = params
@@ -315,15 +312,6 @@ export const financeApi = {
 
   deleteDocumentJob: (id: string) =>
     api.delete<{ deleted: boolean }>(`/finance/document-jobs/${id}`),
-
-  triggerBatch: () =>
-    api.post<{ triggered: boolean; triggered_at: string }>('/finance/document-jobs/trigger', {}),
-
-  getBatchTriggerStatus: () =>
-    api.get<{ pending: boolean; triggered_at: string | null }>('/finance/document-jobs/trigger/status'),
-
-  clearBatchTrigger: () =>
-    api.post<{ cleared: boolean }>('/finance/document-jobs/trigger/clear', {}),
 
   getConsolidated: (params: { period_year: number; period_month?: number }) => {
     const qs = '?' + new URLSearchParams(Object.fromEntries(

@@ -14,6 +14,7 @@ import { withOwnerRLS } from '../../middleware/rls';
 import { familyPool } from '../../db/index';
 import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
+import { geminiUrl } from '../../lib/gemini';
 
 export const aiCoachRouter = Router();
 
@@ -182,7 +183,6 @@ aiCoachRouter.post('/suggest', async (req: Request, res: Response, next: NextFun
 
     const geminiKey = process.env.GEMINI_API_KEY;
     if (!geminiKey) { err(res, 503, 'CONFIG_ERROR', 'GEMINI_API_KEY not configured.'); return; }
-    const geminiModel = process.env.GEMINI_MODEL ?? 'gemini-2.0-flash';
 
     const client = await familyPool.connect();
     try {
@@ -294,7 +294,7 @@ Exercise library (id | name | category/muscle_group | tracking_type | equipment)
 ${exerciseListText}`;
 
       const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`,
+        geminiUrl(geminiKey),
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

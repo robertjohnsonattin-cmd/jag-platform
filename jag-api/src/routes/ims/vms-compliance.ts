@@ -65,9 +65,15 @@ const PatchComplianceDocSchema = z.object({
   issue_date:        z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   expiry_date:       z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   notes:             z.string().max(5000).optional(),
+  object_key:        z.string().min(1).max(1000).optional(),
 }).strict().refine(o => Object.keys(o).length > 0, 'No fields to update');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// A file key must be one issued by upload-url for THIS vehicle, so a record can't
+// be pointed at another vehicle's (or another module's) stored file.
+const keyBelongsTo = (vehicleId: string, key: string) =>
+  key.startsWith(`vehicles/${vehicleId}/compliance/`) && !key.includes('..');
 
 const EXPIRY_WARN_DAYS = 30;
 
@@ -164,6 +170,9 @@ vmsComplianceRouter.post('/:id/compliance', async (req: Request, res: Response, 
     const b         = bodyP.data;
     const vehicleId = idP.data.id;
     const { tenantId, userId } = req.rlsCtx;
+    if (b.object_key && !keyBelongsTo(vehicleId, b.object_key)) {
+      res.status(422).json(err('File key does not belong to this vehicle.', 'VALIDATION_ERROR')); return;
+    }
 
     const client = await commercialPool.connect();
     try {
@@ -209,6 +218,9 @@ vmsComplianceRouter.patch('/:id/compliance/:did', async (req: Request, res: Resp
     const b   = bodyP.data;
     const { id: vehicleId, did } = paramsP.data;
     const { userId } = req.rlsCtx;
+    if (b.object_key && !keyBelongsTo(vehicleId, b.object_key)) {
+      res.status(422).json(err('File key does not belong to this vehicle.', 'VALIDATION_ERROR')); return;
+    }
 
     const client = await commercialPool.connect();
     try {
@@ -228,6 +240,7 @@ vmsComplianceRouter.patch('/:id/compliance/:did', async (req: Request, res: Resp
           cols.push(`reminder_sent_at = NULL`);
         }
         if (b.notes !== undefined) cols.push(`notes = ${push(b.notes)}`);
+        if (b.object_key !== undefined) cols.push(`object_key = ${push(b.object_key)}`);
 
         params.push(did, vehicleId);
         const upd = await c.query(

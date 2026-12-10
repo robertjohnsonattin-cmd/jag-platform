@@ -142,14 +142,80 @@ function AddAccountModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+// ── Edit account ──────────────────────────────────────────────────────────────
+// Code, type, entity and normal balance are fixed once an account exists (entries
+// already point at them). Switching an account off hides it from pickers; its
+// history stays.
+
+function EditAccountModal({ account, onClose }: { account: GlAccount; onClose: () => void }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const [name, setName] = useState(account.account_name)
+  const [description, setDescription] = useState(account.description ?? '')
+  const [direct, setDirect] = useState(account.allow_direct_posting)
+  const [active, setActive] = useState(account.is_active)
+  const [error, setError] = useState<string | null>(null)
+
+  const patch: Parameters<typeof glApi.updateAccount>[1] = {}
+  if (name.trim() && name.trim() !== account.account_name) patch.account_name = name.trim()
+  if (description.trim() !== (account.description ?? '')) patch.description = description.trim()
+  if (direct !== account.allow_direct_posting) patch.allow_direct_posting = direct
+  if (active !== account.is_active) patch.is_active = active
+  const changed = Object.keys(patch).length > 0
+
+  const save = useMutation({
+    mutationFn: () => glApi.updateAccount(account.id, patch),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['gl'] }); onClose() },
+    onError: (e: Error) => setError(e.message || t('refTable.saveFailed')),
+  })
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={onClose}>
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-md p-5 space-y-4" onClick={e => e.stopPropagation()}>
+        <div>
+          <h2 className="text-white font-semibold">{t('chartOfAccounts.editTitle')}</h2>
+          <p className="text-xs text-slate-400 mt-0.5 font-mono">{account.account_code} · {entityName(account.owner_entity_id)} · {t(`chartOfAccounts.types.${account.account_type}`)}</p>
+        </div>
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">{t('chartOfAccounts.colName')}</label>
+          <input value={name} maxLength={200} onChange={e => setName(e.target.value)}
+            className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+        </div>
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">{t('common.description')}</label>
+          <textarea value={description} maxLength={2000} rows={2} onChange={e => setDescription(e.target.value)}
+            className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500" />
+        </div>
+        <label className="flex items-center gap-2 text-sm text-slate-300">
+          <input type="checkbox" checked={direct} onChange={e => setDirect(e.target.checked)} />
+          {t('chartOfAccounts.allowDirect')}
+        </label>
+        <label className="flex items-center gap-2 text-sm text-slate-300">
+          <input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} />
+          {t('chartOfAccounts.activeLabel')}
+        </label>
+        {!active && account.is_active && <p className="text-xs text-amber-300">{t('chartOfAccounts.switchOffNote')}</p>}
+        {error && <p className="text-xs text-red-400">{error}</p>}
+        <div className="flex justify-end gap-2 pt-1">
+          <button onClick={onClose} className="px-4 py-2 text-sm text-slate-300 hover:text-white">{t('common.cancel')}</button>
+          <button onClick={() => save.mutate()} disabled={!changed || save.isPending}
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm rounded-lg">{t('common.save')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── Chart of Accounts ─────────────────────────────────────────────────────────
 
 export default function ChartOfAccounts() {
   const { t } = useTranslation()
   const [showAdd, setShowAdd] = useState(false)
+  const [showOff, setShowOff] = useState(false)
+  const [editing, setEditing] = useState<GlAccount | null>(null)
   const { data: accounts = [], isLoading } = useQuery({
-    queryKey: ['gl', 'accounts'],
-    queryFn: () => glApi.getAccounts({ is_active: 'true' }),
+    queryKey: ['gl', 'accounts', showOff ? 'all' : 'active'],
+    queryFn: () => glApi.getAccounts(showOff ? undefined : { is_active: 'true' }),
   })
 
   if (isLoading) return <Skeleton />
@@ -163,9 +229,14 @@ export default function ChartOfAccounts() {
   return (
     <>
       {showAdd && <AddAccountModal onClose={() => setShowAdd(false)} />}
+      {editing && <EditAccountModal account={editing} onClose={() => setEditing(null)} />}
 
-      <div className="flex justify-between items-center mb-4">
+      <div className="flex justify-between items-center mb-4 gap-3">
         <p className="text-slate-400 text-sm">{accounts.length} accounts across all entities</p>
+        <label className="ml-auto flex items-center gap-2 text-xs text-slate-400">
+          <input type="checkbox" checked={showOff} onChange={e => setShowOff(e.target.checked)} />
+          {t('chartOfAccounts.showSwitchedOff')}
+        </label>
         <button onClick={() => setShowAdd(true)}
           className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors">
           + Add Account
@@ -190,15 +261,17 @@ export default function ChartOfAccounts() {
                     <th className="text-left px-4 py-2">{t('chartOfAccounts.colNormal')}</th>
                     <th className="text-left px-4 py-2">{t('chartOfAccounts.colCurrency')}</th>
                     <th className="text-center px-4 py-2">{t('chartOfAccounts.colDirectPost')}</th>
+                    <th className="px-4 py-2 w-16" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-700">
                   {rows.map(a => (
-                    <tr key={a.id} className={`hover:bg-slate-700/30 transition-colors ${a.parent_id ? 'pl-8' : ''}`}>
+                    <tr key={a.id} className={`hover:bg-slate-700/30 transition-colors ${a.parent_id ? 'pl-8' : ''} ${a.is_active ? '' : 'opacity-50'}`}>
                       <td className="px-4 py-2.5 font-mono text-slate-400 text-xs">{a.account_code}</td>
                       <td className="px-4 py-2.5 font-medium text-slate-100">
                         {a.parent_id && <span className="text-slate-600 mr-2">└</span>}
                         {a.account_name}
+                        {!a.is_active && <span className="ml-2 text-xs text-slate-500">({t('common.inactive')})</span>}
                         {a.description && (
                           <span className="ml-2 text-xs text-slate-500" title={a.description}>ⓘ</span>
                         )}
@@ -214,6 +287,9 @@ export default function ChartOfAccounts() {
                         {a.allow_direct_posting
                           ? <span className="text-green-500 text-xs">✓</span>
                           : <span className="text-slate-600 text-xs">–</span>}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button onClick={() => setEditing(a)} className="text-xs text-slate-400 hover:text-white">{t('common.edit')}</button>
                       </td>
                     </tr>
                   ))}

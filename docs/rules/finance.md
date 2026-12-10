@@ -47,40 +47,24 @@ Frontend: `pages/Ownership.tsx` (nav `/ownership`) — By Entity (cap-table edit
 
 Never let items appear in both sums. The previous bug counted `is_asset = true` items in both totals (fixed 2026-06-17).
 
-### Bank statements — Ollama batch pipeline
-- Uploaded via Finance → Bank Statements tab (drag-and-drop, multi-file, per-file account assignment)
-- Files stored in `jag-bank-statements` bucket; job record in `fin_bank_statement_jobs` (`jag_family` DB)
-- Processed by `scripts/ollama-batch/` via Windows Task Scheduler at 02:00 TT; SSH-tunnels to VM on ports 15432→5432 and 19000→9000
-- **`DRY_RUN=true`** in `.env.ollama-batch` — flip to `false` after first real statement is uploaded and reviewed
-- Batch deletes MinIO object after COMPLETE/PARTIAL/FAILED; manual delete available via Delete button in UI
-- Internal API route: `/internal/minio-audit` — NOT under `/api/v1/`; no Keycloak auth; Docker-network-only
+### How financial paper gets into JAG — two channels (since 2026-11-30)
+1. **On the PC: `C:\JAG\_INTAKE`** (the digital-os pipeline in the *Laptop Cleaning Up and Reconciliation* project, not this repo). Anything dropped there is read locally by Gemma 4 E4B in Ollama, classified, renamed and filed to its cloud folder (personal papers stay local). Bank statements, loans, investments and insurance are then sent to JAG by `digital-os/tools/jag_post.py` (double-click `send-to-jag.bat`; dry-run first, asks for the JAG password):
+   - statements → `POST /finance/bank-statements/import` → `fin_transactions` (pending review) + `fin_pending_review_queue`; the account is matched on `account_number_last4` in the statement text, else asked.
+   - loan / investment / insurance → `POST /finance/document-jobs/import` → `fin_document_jobs` row in **REVIEW** (`storage_path = 'local:<file name>'`: the file stays in Robert's folders and JAG never deletes it). Robert picks the entity and approves in Finance → Documents.
+   - TTCD depository PDFs and IBKR Open Positions / Forex Balances Flex CSVs are parsed exactly (no model) in `jag_post.py` (ported from the old doc-import).
+2. **On the phone / web: Finance → Paper Inbox** (receipts and bills only, read by Gemini on the server). Quick Expense's "Scan receipt" uploads into the same inbox, so a scan is never lost if the form is abandoned.
 
-### Financial document extraction — two-path architecture
-All financial documents (loan statements, investment portfolios, insurance policies) support two extraction paths:
+**Retired 2026-11-30** (copies in `C:\JAG\_ARCHIVE\retired-code-2026-11-30\`): the Bank Statements and Documents web uploads, `POST /document-jobs/trigger|listen` ("Process now"), the nightly `scripts/ollama-batch` + its scheduled tasks, `scripts/stmt-watcher`, `scripts/doc-import`, `scripts/paper-inbox`, `jag-api/src/batch/` + `lib/extractor/`, `POST /expenses/scan-receipt`, and the unreviewed `POST /loans/import`, `/investments/import`, `/insurance/policies/import`. `fin_bank_statement_jobs` and older `fin_document_jobs` rows are kept as history.
 
-**Path 1 — Cloud upload (browser):** Finance → Documents tab → drag-and-drop → file stored in `jag-documents` bucket → Ollama batch at 02:00 TT extracts data → job status goes to `REVIEW` → Robert reviews extracted JSON in UI → Approve & Import writes to target table → MinIO object auto-deleted. Table: `fin_document_jobs` (`jag_family`). Route: `routes/finance/document-jobs.ts`.
+**fin_document_jobs** (`jag_family`): `doc_type` LOAN | INVESTMENT | INSURANCE; `status` REVIEW → APPROVED (PENDING/PROCESSING/FAILED only on rows from the retired upload); `extracted_data JSONB` until approved; `target_record_ids UUID[]` on approval. Approve writes to `fin_mortgages_loans` / `fin_investments` / `fin_insurance_policies`. RLS: `owner_id = NULLIF(current_setting('app.current_owner_id', true), '')::uuid`.
 
-**Path 2 — Local script (hard drive):** `node dist/extract.js --type <loan|investment|insurance|bank-statement> --file "C:/JAG Filing/..."` from `scripts/doc-import/`. Ollama reads the file locally → POST extracted data to API `/import` endpoint → DB written directly. **File never leaves the local machine.** Uses Keycloak ROPC (username+password grant) for auth; token cached with 30s early-expiry buffer. Env: `scripts/doc-import/.env.doc-import`.
-
-**fin_document_jobs table** (`jag_family`) — tracks Path 1 jobs:
-- `doc_type`: `LOAN | INVESTMENT | INSURANCE`
-- `status`: `PENDING → PROCESSING → REVIEW → APPROVED | FAILED`
-- `extracted_data JSONB` — Ollama output stored here until approved
-- `target_record_ids UUID[]` — IDs of records created in target table on approval
-- RLS: `owner_id = NULLIF(current_setting('app.current_owner_id', true), '')::uuid`
-
-**Path 2 /import endpoints (idempotency_key required on all):**
-- `POST /finance/loans/import` → `fin_mortgages_loans`
-- `POST /finance/investments/import` → `fin_investments` (accepts `{ items: [] }` for multi-holding)
-- `POST /finance/insurance/policies/import` → `fin_insurance_policies`
-- `POST /finance/bank-statements/import` → `fin_transactions` + `fin_pending_review_queue`
+**Extraction prompts** live in `digital-os/tools/jag_ingest.py` (`STMT_PROMPT`, `DOC_PROMPTS`) — the schemas the approve step expects.
 
 **ANNUITY** added as valid `investment_type` to `fin_investments` CHECK constraint (migration 008).
 
-**Ollama prompts** — `scripts/ollama-batch/index.ts` has `DOC_PROMPTS` for `LOAN`, `INVESTMENT`, `INSURANCE`; `scripts/doc-import/src/extract.ts` has matching per-type prompts for the local path.
 
 ### Bank rules & receipt scan (2026-10-21)
 - `applyBankRules()` (`jag-api/src/lib/bank-rules.ts`) must run on a client already inside owner RLS (`withOwnerRLS`, or `BEGIN` + `set_config(..., true)`) — on a bare connection it silently matches nothing.
 - Rules only ever write to `category IS NULL OR 'UNCLASSIFIED'` rows. Keep it that way: a hand-set category must never be overwritten by automation.
 - Rule categories must stay in sync in three places: jag_family 040 CHECK, `TXN_RULE_CATEGORIES` (API), `RULE_CATEGORIES` (`jag-web/src/lib/bankRules.ts`). If `fin_transactions.category` gains a value, add it to all three.
-- Receipt photos are shrunk client-side before upload (`jag-web/src/lib/imageCompress.ts`); `POST /expenses/scan-receipt` stores nothing. Never make a receipt scan auto-save an expense.
+- Receipt photos are shrunk client-side before upload (`jag-web/src/lib/imageCompress.ts`) and go into the Paper Inbox (`POST /finance/paper-inbox`); on Save the paper is linked to the expense as its receipt. Never make a receipt scan auto-save an expense.

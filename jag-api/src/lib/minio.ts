@@ -91,16 +91,6 @@ export function mediaObjectKey(ownerId: string, module: string, entityId: string
   return `owners/${ownerId}/${module}/${entityId}/${ts}_${safe}`;
 }
 
-// Legacy key builder kept for bank-statements (existing stored keys use this format).
-export function statementObjectKey(ownerId: string, originalName: string): string {
-  const now   = new Date();
-  const year  = now.getUTCFullYear();
-  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
-  const ts    = now.getTime();
-  const safe  = originalName.replace(/[^a-zA-Z0-9._-]/g, '_');
-  return `owners/${ownerId}/statements/${year}/${month}/${ts}_${safe}`;
-}
-
 // ── Object helpers ────────────────────────────────────────────────────────────
 
 export async function getObjectStream(bucket: string, key: string): Promise<Readable> {

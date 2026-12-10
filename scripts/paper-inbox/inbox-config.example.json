@@ -1,9 +1,0 @@
-{
-  "filing_root": "C:\JAG Filing",
-  "folders": [
-    { "name": "Business", "mode": "jag",   "path": "C:\JAG Filing\Inbox\Business" },
-    { "name": "JABCO",    "mode": "jag",   "path": "C:\JAG Filing\Inbox\JABCO",
-      "entity_id": "00000000-0000-0000-0001-000000000002" },
-    { "name": "Personal", "mode": "local", "path": "C:\JAG Filing\Inbox\Personal" }
-  ]
-}

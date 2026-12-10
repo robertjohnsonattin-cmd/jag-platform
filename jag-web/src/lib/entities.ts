@@ -48,3 +48,9 @@ export function fmtDate(iso: string): string {
     year: 'numeric',
   })
 }
+
+/** Today's date (YYYY-MM-DD) in Trinidad. `toISOString()` is UTC, which is
+ *  already tomorrow after 8pm Trinidad time. */
+export function ttToday(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Port_of_Spain' })
+}

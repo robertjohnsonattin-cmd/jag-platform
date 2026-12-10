@@ -8,7 +8,6 @@
 // POST   /api/v1/finance/expenses/:id/approve  (SUBMITTED → APPROVED, Owner only — auto-posts GL)
 // POST   /api/v1/finance/expenses/:id/reject   (SUBMITTED → REJECTED, Owner only)
 // POST   /api/v1/finance/expenses/:id/receipt  (upload receipt to MinIO)
-// POST   /api/v1/finance/expenses/scan-receipt (read a receipt photo with Gemini — stores nothing)
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
@@ -19,7 +18,6 @@ import { logger } from '../../lib/logger';
 import { ok, err } from '../../lib/response';
 import { enqueueNotification } from '../../lib/notifications';
 import { minioClient, ensureBucket, mediaObjectKey, BUCKET_RECEIPTS } from '../../lib/minio';
-import { extractReceipt } from '../../lib/receipt-ocr';
 
 export const expensesRouter = Router();
 
@@ -159,33 +157,6 @@ const ApproveExpenseSchema = z.object({
 const RejectExpenseSchema = z.object({
   rejection_reason: z.string().min(1).max(1000),
 }).strict();
-
-// ── POST /expenses/scan-receipt ────────────────────────────────────────────────
-// Reads a receipt photo and returns pre-fill values for the Quick Expense sheet.
-// Nothing is written: no MinIO object, no DB row. The client shrinks the photo
-// first (~1600px JPEG); the image is only kept if the expense is then saved and
-// attached via POST /:id/receipt. Declared before the /:id routes.
-
-const scanUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    cb(null, ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(file.mimetype));
-  },
-});
-
-expensesRouter.post('/scan-receipt', scanUpload.single('receipt'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    if (!req.file) { err(res, 422, 'NO_FILE', 'A receipt photo (JPEG, PNG, WebP or HEIC, max 10 MB) is required.'); return; }
-    const extract = await extractReceipt(req.file.buffer, req.file.mimetype);
-    if (!extract) { err(res, 502, 'RECEIPT_READ_FAILED', 'Could not read the receipt right now — fill it in by hand.'); return; }
-    logger.info({
-      entity: 'RECEIPT_OCR', action: 'SCANNED', user_id: req.rlsCtx.ownerId,
-      bytes: req.file.size, confidence: extract.confidence, is_receipt: extract.looksLikeReceipt,
-    });
-    ok(res, extract);
-  } catch (e) { next(e); }
-});
 
 // ── GET /expenses ──────────────────────────────────────────────────────────────
 

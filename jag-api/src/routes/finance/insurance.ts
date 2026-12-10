@@ -162,45 +162,6 @@ async function createRenewalReminderCalendarEvent(
   }
 }
 
-// ── POST /policies/import (Path 2 — direct JSON from local script) ────────────
-
-const ImportPolicySchema = CreatePolicySchema.extend({
-  idempotency_key: z.string().min(1).max(200),
-}).omit({ gl_expense_account_id: true });
-
-insuranceRouter.post('/policies/import', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const parsed = ImportPolicySchema.safeParse(req.body);
-    if (!parsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
-    const b = parsed.data;
-    const { ownerId } = req.rlsCtx;
-
-    const client = await familyPool.connect();
-    try {
-      const rec = await withOwnerRLS(client, req.rlsCtx, (c) =>
-        c.query(
-          `INSERT INTO fin_insurance_policies
-             (owner_id, owner_entity_id, policy_number, insurer_name, broker_name,
-              policy_type, insured_asset_type, coverage_amount, currency,
-              coverage_amount_ttd, premium_amount, premium_amount_ttd,
-              premium_frequency, start_date, expiry_date, renewal_alert_days, notes)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-           RETURNING *`,
-          [
-            ownerId, b.owner_entity_id, b.policy_number, b.insurer_name, b.broker_name ?? null,
-            b.policy_type, b.insured_asset_type, b.coverage_amount, b.currency,
-            b.coverage_amount_ttd, b.premium_amount, b.premium_amount_ttd,
-            b.premium_frequency, b.start_date, b.expiry_date,
-            b.renewal_alert_days ?? 60, b.notes ?? null,
-          ],
-        ).then(r => r.rows[0]),
-      );
-      logger.info({ entity: 'FINANCE', action: 'INSURANCE_IMPORTED', user_id: ownerId, record_id: rec.id, source: 'LOCAL_SCRIPT' });
-      ok(res, rec, 201);
-    } finally { client.release(); }
-  } catch (e) { next(e); }
-});
-
 // ── POLICIES ──────────────────────────────────────────────────────────────────
 
 const PoliciesQuerySchema = z.object({
@@ -768,6 +729,10 @@ insuranceRouter.patch('/claims/:id', async (req: Request, res: Response, next: N
     const client = await familyPool.connect();
     try {
       const rec = await withOwnerRLS(client, req.rlsCtx, async (c) => {
+        if (b.status) {
+          const { rows: cur } = await c.query(`SELECT status FROM fin_insurance_claims WHERE id = $1`, [req.params.id]);
+          if (cur[0]?.status === 'SETTLED') return 'settled' as const;
+        }
         const setClauses = fields.map((k, i) => `${k} = $${i + 2}`).join(', ');
         const { rows } = await c.query(
           `UPDATE fin_insurance_claims SET ${setClauses}, updated_at = now()
@@ -776,6 +741,7 @@ insuranceRouter.patch('/claims/:id', async (req: Request, res: Response, next: N
         );
         return rows[0] ?? null;
       });
+      if (rec === 'settled') { err(res, 409, 'INVALID_STATE', 'Claim is already SETTLED; its status can no longer change.'); return; }
       if (!rec) { err(res, 404, 'NOT_FOUND', 'Claim not found'); return; }
       ok(res, rec);
     } finally { client.release(); }

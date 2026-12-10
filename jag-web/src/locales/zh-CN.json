@@ -651,7 +651,8 @@
       "incidents": "事故",
       "quality": "质量",
       "bonds": "保证金",
-      "closeout": "收尾"
+      "closeout": "收尾",
+      "schedule": "进度计划"
     },
     "tasks": {
       "title": "项目任务",
@@ -883,7 +884,28 @@
     "equipmentLabel": "设备：",
     "instructionsLabel": "指令：",
     "issuesLabel": "问题：",
-    "workersCount": "{{count}} 名工人"
+    "workersCount": "{{count}} 名工人",
+    "editInspection": "更新检查",
+    "followUpDate": "跟进日期",
+    "scheduleHint": "项目的计划时间表。逾期项目以红色标出。",
+    "addScheduleLine": "+ 添加项目",
+    "noSchedule": "暂无进度计划",
+    "scheduleLine": "项目",
+    "planned": "计划",
+    "actual": "实际",
+    "progress": "进度",
+    "after": "前置项",
+    "update": "更新",
+    "overdue": "逾期",
+    "scheduleLinePlaceholder": "例如：A栋基础",
+    "plannedStart": "计划开始",
+    "plannedEnd": "计划结束",
+    "startsAfter": "在此之后开始（可选）",
+    "endBeforeStart": "结束日期早于开始日期。",
+    "lineActualStart": "实际开始",
+    "lineActualEnd": "实际完成",
+    "percentDone": "完成 %",
+    "scheduleEditHint": "填写完成日期后，除非另行修改，进度将设为 100%。"
   },
   "insurance": {
     "title": "保险",
@@ -986,7 +1008,22 @@
       "OVERDUE": "逾期",
       "WAIVED": "已豁免",
       "DUE": "待付"
-    }
+    },
+    "settleBtn": "结案",
+    "settleTitle": "理赔结案",
+    "amountReceived": "保险公司赔付金额（TTD）",
+    "dateReceived": "赔付日期",
+    "amountSettled": "已赔付",
+    "claimActions": {
+      "SUBMITTED": "已提交",
+      "UNDER_REVIEW": "审核中",
+      "APPROVED": "已批准",
+      "REJECTED": "已拒绝",
+      "WITHDRAWN": "撤回"
+    },
+    "rejectPrompt": "将此理赔标记为被保险公司拒绝？原因（可选）：",
+    "withdrawPrompt": "撤回此理赔？原因（可选）：",
+    "statusFailed": "无法更改理赔状态，请重试。"
   },
   "intercompany": {
     "title": "内部往来",
@@ -1029,7 +1066,7 @@
     "chargesTab": "收费",
     "consolidatedPL": "合并损益表",
     "allStatuses": "全部状态",
-    "workflowNote": "如需过账或消除收费，请使用总账→日记账工作流创建对应分录，然后通过API标记收费状态。",
+    "workflowNote": "草稿 → 过账（记入双方公司账簿）→ 抵销（从集团损益中剔除）。",
     "statuses": {
       "DRAFT": "草稿",
       "POSTED": "已过账（待消除）",
@@ -1049,20 +1086,32 @@
     "fromEntity": "从（计费实体）",
     "toEntity": "至（接受实体）",
     "differentEntities": "从与至必须是不同实体。",
-    "createDraft": "创建（草稿）"
+    "createDraft": "创建（草稿）",
+    "postBtn": "过账",
+    "eliminateBtn": "抵销",
+    "postTitle": "将费用过账",
+    "postIntro": "在双方账簿记入 {{amount}}：{{from}} 确认收入及应收款；{{to}} 确认费用及应付款。",
+    "billingSide": "{{entity}} — 收费方",
+    "payingSide": "{{entity}} — 付费方",
+    "fromDebit": "应收款（资产科目）",
+    "fromCredit": "收入科目",
+    "toDebit": "费用科目",
+    "toCredit": "应付款（负债科目）",
+    "chooseAccount": "选择科目…",
+    "noAccount": "{{entity}} 没有可过账的{{kind}}科目。请先在 账簿 → 科目表 中添加。",
+    "accountKinds": {
+      "ASSET": "资产",
+      "REVENUE": "收入",
+      "EXPENSE": "费用",
+      "LIABILITY": "负债"
+    },
+    "eliminateTitle": "从集团损益中抵销",
+    "eliminateIntro": "在合并账簿中记入 {{amount}} 的冲销分录，使本集团内部公司之间的费用不再计入集团收入或费用。仅限所有者；此处无法撤销。",
+    "elimDebit": "冲销收入（{{entity}}）",
+    "elimCredit": "冲销费用（{{entity}}）",
+    "actionFailed": "操作未成功，请重试。"
   },
   "bankStatements": {
-    "dropzone": "将银行对账单拖放至此处，或点击浏览",
-    "dropzoneHint": "PDF、CSV、TXT — 每个文件最大20 MB — 支持多文件",
-    "dropActive": "将文件拖放至此处",
-    "clearDone": "清除已完成",
-    "upload": "上传",
-    "uploading": "上传中…",
-    "needAccount": "需要分配账户",
-    "uploaded": "已上传",
-    "failed": "失败",
-    "assignAccount": "分配账户 —",
-    "remove": "移除",
     "processingHistory": "处理历史",
     "noJobs": "暂无任务 — 请将文件拖放至上方开始。",
     "colFile": "文件",
@@ -1073,9 +1122,9 @@
     "colSkipped": "已跳过",
     "colUploaded": "上传时间",
     "colCompleted": "完成时间",
-    "howItWorks": "工作原理：",
-    "howItWorksDetail": "上传的文件会进入队列，并由本地Ollama AI批处理程序于每天凌晨02:00处理。",
-    "howItWorksDetail2": "解析出的交易记录将在财务→交易中标记为待审核。如需立即运行：",
+    "howItWorks": "对账单从哪里导入。",
+    "howItWorksDetail": "把对账单（PDF 或 CSV）放进电脑上的 C:\\JAG\\_INTAKE。它会在电脑本地读取，并与其他文件一起归档。",
+    "howItWorksDetail2": "然后双击 send-to-jag.bat（位于 digital-os 的 tools 文件夹）：它会显示读到的内容，无法从账号判断时会询问是哪个账户，交易会进入\"交易\"等待审核。下面是 2026 年 11 月 30 日之前在此上传的对账单记录。",
     "statuses": {
       "PENDING": "待处理",
       "PROCESSING": "处理中",
@@ -1085,18 +1134,6 @@
     }
   },
   "documents": {
-    "twoPaths": "两种方式导入财务文件",
-    "path1Title": "方式1 — 在此上传：",
-    "path1Detail": "临时存储 → Ollama隔夜提取数据 → 您审核并批准。提取后文件自动删除。",
-    "path2Title": "方式2 — 本地脚本：",
-    "path2From": "来自",
-    "dropzone": "将贷款、投资或保险文件拖放至此处，或点击浏览",
-    "dropzoneHint": "PDF、CSV、TXT — 最大20 MB — Ollama将于今晚02:00提取",
-    "dropActive": "将文件拖放至此处",
-    "needDocType": "需要选择文件类型",
-    "clearDone": "清除已完成",
-    "upload": "上传",
-    "uploading": "上传中…",
     "docTypes": {
       "LOAN": "贷款/按揭对账单",
       "INVESTMENT": "投资/组合对账单",
@@ -1120,7 +1157,9 @@
     "approveImport": "批准并导入",
     "deleteConfirm": "不导入直接删除此任务？此操作不可撤销。",
     "importing": "导入中…",
-    "recordsCreated": "已创建 {{count}} 条记录"
+    "recordsCreated": "已创建 {{count}} 条记录",
+    "howItWorks": "贷款、投资和保险对账单从哪里导入。",
+    "howItWorksDetail": "把文件放进电脑上的 C:\\JAG\\_INTAKE。它会在电脑本地读取并归档；然后双击 send-to-jag.bat（位于 digital-os 的 tools 文件夹），它就会出现在下面，等待你选择归属并批准。批准之前不会添加到贷款、投资或保险。"
   },
   "chartOfAccounts": {
     "noAccounts": "暂无总账科目。请添加科目开始。",
@@ -1138,7 +1177,12 @@
     "colEntity": "实体",
     "colNormal": "正常余额",
     "colCurrency": "币种",
-    "colDirectPost": "直接过账"
+    "colDirectPost": "直接过账",
+    "editTitle": "编辑科目",
+    "allowDirect": "允许直接过账到此科目",
+    "activeLabel": "启用（在选择列表中显示）",
+    "switchOffNote": "停用后将不在选择列表中显示，历史记录和余额保留。",
+    "showSwitchedOff": "显示已停用科目"
   },
   "journalEntries": {
     "all": "全部",
@@ -1192,6 +1236,8 @@
     }
   },
   "propertiesPanel": {
+    "download": "下载",
+    "downloadFailed": "无法下载此文件。",
     "addProperty": "添加房产",
     "propertyName": "房产名称 *",
     "code": "编号 *",
@@ -1961,7 +2007,57 @@
     "reconciliation_count_one": "条对账",
     "reconciliation_count_other": "条对账",
     "noReconciliations": "暂无对账记录。",
-    "failed": "操作失败。"
+    "failed": "操作失败。",
+    "expire": "过期",
+    "confirmExpire": "将此报价标记为过期？用于客户未在有效期内接受的情况（取消用于您主动撤回的报价）。",
+    "shipStatuses": {
+      "BOOKING": "订舱",
+      "LOADING": "装货",
+      "IN_TRANSIT": "运输中",
+      "ARRIVED": "已到港",
+      "CLEARED": "已清关"
+    },
+    "shipNext": {
+      "LOADING": "→ 装货",
+      "IN_TRANSIT": "→ 已离港",
+      "ARRIVED": "→ 已到港"
+    },
+    "noContainerRef": "无集装箱号",
+    "atd": "实际离港",
+    "ata": "实际到港",
+    "actualCosts": "实际费用",
+    "actualFreightUsd": "运费（USD）",
+    "actualInsuranceUsd": "保险费（USD）",
+    "actualCostsHint": "清关时在本批订单之间分摊。",
+    "ordersOnBoard_one": "本批 {{count}} 个订单",
+    "ordersOnBoard_other": "本批 {{count}} 个订单",
+    "noOrdersOnBoard": "此货运尚无订单。",
+    "addOrderToShipment": "添加订单",
+    "selectOrder": "选择订单…",
+    "noOrdersToAdd": "没有可添加的未完成订单",
+    "freightSharePct": "运费分摊 %",
+    "auto": "自动",
+    "freightShare": "运费 {{pct}}%",
+    "addShort": "添加",
+    "customs": "清关",
+    "customsHint": "海关评估后填写报关单数据。",
+    "declarationRef": "报关单号",
+    "customsBroker": "报关行",
+    "actualCifUsd": "CIF 价值（USD）",
+    "actualDutyTtd": "关税（TTD）",
+    "actualVatTtd": "增值税（TTD）",
+    "saveDeclaration": "保存报关单",
+    "clearCustoms": "清关",
+    "confirmClearCustoms_one": "为此货运清关？将运费、保险、关税和增值税分摊到 {{count}} 个订单，生成到岸成本核对（核对页），在差异限额内时自动生成最终发票。此处无法撤销。",
+    "confirmClearCustoms_other": "为此货运清关？将运费、保险、关税和增值税分摊到 {{count}} 个订单，为每个订单生成到岸成本核对（核对页），差异限额内的订单自动生成最终发票。此处无法撤销。",
+    "clearNeedsOrders": "清关前请先添加本批订单。",
+    "clearedOn": "已清关 {{date}}",
+    "pricingTiersBtn": "定价等级",
+    "pricingTiersTitle": "定价等级",
+    "pricingTiersHint": "可分配给客户的利润率档次。停用某等级后，现有客户仍保留该等级，但不再供新客户选择。",
+    "noPricingTiers": "暂无定价等级。",
+    "tierMarginPct": "利润率 %",
+    "addTier": "添加等级"
   },
   "nlcb": {
     "title": "NLCB摊位",
@@ -2079,7 +2175,32 @@
     "billerNameLabel": "收费机构名称",
     "flatFeeTTD": "固定手续费（TTD）",
     "colBiller": "收费机构",
-    "colFlatFee": "每笔固定手续费"
+    "colFlatFee": "每笔固定手续费",
+    "tabExpenses": "费用",
+    "addExpense": "+ 添加费用",
+    "addExpenseTitle": "添加店铺费用",
+    "amountTTD": "金额（TTD）",
+    "vatIncluded": "含增值税（TTD）",
+    "paidTo": "收款方（可选）",
+    "colAmount": "金额",
+    "noExpenses": "尚无费用记录。",
+    "expenseCount_one": "{{count}} 笔费用",
+    "expenseCount_other": "{{count}} 笔费用",
+    "unpaidExpenses_one": "{{count}} 笔未付费用 · {{total}}",
+    "unpaidExpenses_other": "{{count}} 笔未付费用 · {{total}}",
+    "vatShort": "含增值税 {{amount}}",
+    "payFailed": "无法标记为已付，请重试。",
+    "expenseCategories": {
+      "RENT": "租金",
+      "UTILITY": "水电",
+      "SUPPLIES": "用品",
+      "STAFF": "员工",
+      "OTHER": "其他"
+    },
+    "expenseStatuses": {
+      "PENDING": "未付",
+      "PAID": "已付"
+    }
   },
   "ent": {
     "title": "JAG娱乐",
@@ -2769,6 +2890,11 @@
     "yr": "年"
   },
   "tenancy": {
+    "markComplete": "标记为完成",
+    "completedOn": "已于 {{date}} 完成",
+    "completeFailed": "无法将此清单标记为完成。",
+    "confirmCompleteEntry": "将此入住交接标记为完成？租户将通过 WhatsApp 收到欢迎资料包。",
+    "confirmCompleteExit": "将此退租交接标记为完成？",
     "tabs": {
       "docExpiry": "证件到期",
       "enquiries": "询盘",
@@ -3383,8 +3509,7 @@
       "size": "存储 {{size}}（原照片 {{orig}}）",
       "remove": "移除照片",
       "saved": "收据已保存（{{size}}，原 {{orig}}）",
-      "attachFailed": "收据照片未能附加 — 请在“支出”中添加。",
-      "notAttachable": "此照片格式无法存储 — 支出已保存但不含照片。"
+      "alreadyFiled": "这张收据已归档到另一笔费用。"
     }
   },
   "today": {
@@ -3447,5 +3572,10 @@
     "save": "保存规则",
     "alwaysFile": "包含此内容的银行流水始终如此归类",
     "alsoFiled": "已保存。新规则还归类了 {{count}} 笔类似交易。"
+  },
+  "refTable": {
+    "switchOff": "停用",
+    "switchOn": "启用",
+    "saveFailed": "保存失败，请重试。"
   }
 }
