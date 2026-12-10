@@ -280,7 +280,7 @@ Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELO
   - **Expect after deploy:** the morning brief's late count rises, because every unpaid month past due is now LATE. The first escalation run may also queue approvals for months 7–20 days overdue; review them before approving.
   - **Lease lifecycle (§4.1, Phase A): built and tested 2026-11-25, committed 2026-11-30 (`c2b150a`), **DEPLOYED 2026-12-10** (migration 067 applied first; the one live lease stayed ACTIVE).** Detail: `docs/CHANGELOG.md`.
   - **One unit status (§4.3, Phase B): built and tested 2026-11-26, committed with Phase A, DEPLOYED 2026-12-10.** No migration of its own. It removes the automatic listing when a move-out checklist is completed.
-  - **Found 2026-11-26:** handover `completed_at` was never set, so the welcome pack never sent; **fixed 2026-12-09** (Mark complete button, DEPLOYED 2026-12-10). **Still open:** the WhatsApp webhook processes unsigned requests. Detail: `docs/CHANGELOG.md`.
+  - **Found 2026-11-26:** handover `completed_at` was never set, so the welcome pack never sent; **fixed 2026-12-09** (Mark complete button, DEPLOYED 2026-12-10). The WhatsApp webhook now rejects unsigned requests (403), **DEPLOYED 2026-12-10**. Detail: `docs/CHANGELOG.md`.
   - **Still open:** renewal offers (§3.11), the rent ledger (§4.2), and the rest of §3–§6.
   - **Landlord Business Surcharge Q4 is due 31 Dec 2026.**
   - Detail: `docs/leasing-audit-2026-11.md`
