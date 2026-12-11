@@ -15,6 +15,8 @@ The Dockerfile copies `dist/` (pre-compiled TypeScript) — **NOT** `src/`. Uplo
 2. Sync the build **into** `/opt/jag/jag-web/dist` in place (clear contents, then extract/copy — never delete or rename the `dist` directory itself). `deploy.sh`'s `tar_upload_inplace()` does this correctly.
 3. No container rebuild or restart needed — Caddy serves static files directly, *as long as step 2 never touched the directory's identity* (see the bind-mount gotcha below).
 
+**GitHub Actions never deploys (since 2026-12-10).** `.github/workflows/checks.yml` runs on pushes to `main` and on pull requests: API typecheck + tests that need no live services (it skips `src/__tests__/api/` and `rls-isolation`), and the website build. It has no server access. It replaced `deploy.yml`, a June workflow that tried to rsync `dist/`, `prod_modules/` and `jag-infra/` to the VM on every push and failed at its test step every time (~177 failure emails). The VM's `authorized_keys` holds only Robert's PC key. Do not add a deploy step to CI without Robert's sign-off: production goes through `deploy.sh` only.
+
 **deploy.sh** (repo root) — STD-12 deploy gate script handles both. Flags: `--api-only`, `--frontend-only`, `--skip-typecheck`, `--skip-zap`, `--no-commit`, `--no-push`.
 Deploy runs **8 steps**: TypeScript compile → frontend build → VM check → **dist + prod_modules/node_modules upload (as of 2026-07-21, both via tar_upload())** → health check → ZAP baseline → frontend upload → **git snapshot (commit + push to off-site backup)**.
 Step 6 (ZAP baseline) fires automatically when `ZAP_SCAN_PASSWORD` env var is set; silently skips if unset. Blocks deploy on HIGH-risk findings only.

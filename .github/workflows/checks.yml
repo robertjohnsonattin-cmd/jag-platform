@@ -1,0 +1,62 @@
+name: Checks
+
+# Build-and-test only. This workflow never deploys and never connects to the VM.
+# Production deploys go through deploy.sh on Robert's PC (STD-12: tests pass,
+# migrations applied by hand, Robert's sign-off). It replaced deploy.yml on
+# 2026-12-10, which had tried to deploy on every push to main since June and failed
+# every time at its test step.
+#
+# Tests that need live services are left out: src/__tests__/api/ (Keycloak,
+# databases, MinIO) and rls-isolation (a live database). Run those locally.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API — typecheck and tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: jag-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"          # matches jag-api/Dockerfile (node:20-alpine)
+          cache: npm
+          cache-dependency-path: jag-api/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Tests (no live services)
+        run: npx jest --testPathIgnorePatterns rls-isolation src/__tests__/api/
+        env:
+          NODE_ENV: test
+
+  web:
+    name: Website — typecheck and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: jag-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"          # Vite 8 needs ^20.19 or >=22.12
+          cache: npm
+          cache-dependency-path: jag-web/package-lock.json
+      - run: npm ci
+      - name: Typecheck and build
+        run: npm run build
