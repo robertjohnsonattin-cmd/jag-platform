@@ -2,7 +2,7 @@ import type { LucideIcon } from 'lucide-react'
 import {
   LayoutDashboard, Landmark, Receipt, BookOpen, ChartColumn, FileDown, Building2, HardHat,
   Ship, Martini, Ticket, Package, ShoppingCart, Contact, IdCard, Users, HeartPulse, Dumbbell,
-  FolderLock, ShieldCheck, Network, SquareUser,
+  FolderLock, ShieldCheck, Network, SquareUser, CalendarCheck,
 } from 'lucide-react'
 
 // Single registry of every top-level module — drives the sidebar, the mobile
@@ -29,6 +29,7 @@ export const NAV_GROUPS: { id: NavGroupId; key: string; fallback: string }[] = [
 
 export const MODULES: ModuleDef[] = [
   { to: '/dashboard',     key: 'nav.dashboard',     icon: LayoutDashboard, group: 'overview', keywords: 'home today' },
+  { to: '/planner',       key: 'nav.planner',       icon: CalendarCheck, group: 'overview', keywords: 'goals weekly review obligations deadlines statements reminders calendar' },
 
   { to: '/finance',       key: 'nav.finance',       icon: Landmark,    group: 'money', keywords: 'bank accounts net worth investments loans insurance' },
   { to: '/expenses',      key: 'nav.expenses',      icon: Receipt,     group: 'money', keywords: 'spend bills receipts' },
@@ -68,6 +69,7 @@ export interface SectionDef {
 
 const P = 'nav.properties'
 const F = 'nav.finance'
+const PL = 'nav.planner'
 
 export const SECTIONS: SectionDef[] = [
   { to: '/properties?tab=properties',        key: 'properties.tabs.properties',   module: P },
@@ -86,6 +88,9 @@ export const SECTIONS: SectionDef[] = [
   { to: '/properties?tab=whatsapp',          key: 'tenancy.tabs.whatsapp',        module: P, keywords: 'inbox messages chat' },
   { to: '/properties?tab=approvals',         key: 'tenancy.tabs.approvals',       module: P, keywords: 'whatsapp approvals' },
 
+  { to: '/planner?tab=week',        key: 'planner.tabs.week',        module: PL, keywords: 'weekly review top three' },
+  { to: '/planner?tab=goals',       key: 'planner.tabs.goals',       module: PL, keywords: '2027 goals targets quarterly' },
+  { to: '/planner?tab=obligations', key: 'planner.tabs.obligations', module: PL, keywords: 'deadlines statements tax filing bills renewals' },
   { to: '/finance?tab=accounts',        key: 'finance.tabs.accounts',       module: F, keywords: 'bank balances' },
   { to: '/finance?tab=transactions',    key: 'finance.tabs.transactions',   module: F },
   { to: '/finance?tab=bank-statements', key: 'finance.tabs.bankStatements', module: F, keywords: 'upload import pdf' },
