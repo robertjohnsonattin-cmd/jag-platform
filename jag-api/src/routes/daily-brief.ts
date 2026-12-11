@@ -56,7 +56,7 @@ dailyBriefRouter.post('/send', async (req: Request, res: Response, next: NextFun
       await sendEmail({ to, ...briefEmail(brief) });
     } catch (e) {
       logger.error({ entity: 'OWNER_BRIEF', action: 'SEND_FAILED', user_id: ownerId, via: 'email', error_message: (e as Error).message });
-      err(res, 502, 'BRIEF_SEND_FAILED', 'Emailing the brief failed.');
+      err(res, 503, 'BRIEF_SEND_FAILED', 'Emailing the brief failed.');
       return;
     }
     logger.info({ entity: 'OWNER_BRIEF', action: 'SENT', user_id: ownerId, via: 'email' });

@@ -107,11 +107,11 @@ describe('POST /daily-brief/send', () => {
     expect(sendTemplate).not.toHaveBeenCalled();
   });
 
-  it('Gmail refuses → 502, no WhatsApp fallback', async () => {
+  it('Gmail refuses → 503 (never 502: Cloudflare swallows it), no WhatsApp fallback', async () => {
     sendMail.mockRejectedValueOnce(new Error('535 Username and Password not accepted'));
     current = { ...quiet, urgentRepairs: 1 };
     const r = await request(app).post('/daily-brief/send').send({});
-    expect(r.status).toBe(502);
+    expect(r.status).toBe(503);
     expect(r.body.code).toBe('BRIEF_SEND_FAILED');
     expect(sendText).not.toHaveBeenCalled();
   });
