@@ -6,6 +6,12 @@ Lets Claude (claude.ai, desktop and mobile apps) list JAG properties, read **sch
 
 Built 2026-12-11 in the "JAG — Main" chat, taking over the plan in the Claude Doc "JAG connector for Claude: build plan" (written in a separate chat). Differences from that plan: it runs inside the existing `jag-api` container (switched by `MCP_ENABLED`), not a new `jag-mcp` container; JAG runs on the Oracle VM, not Robert's PC; and the API itself now refuses Claude's tokens (see Security).
 
+## Status
+
+**DEPLOYED and switched on 2026-12-11 ~23:55 UTC** (Robert: "Deploy it"; merge `c091607` + fix `df288ba`). Backups in `/opt/jag/backups/predeploy-2026-12-11-mcp/` (.env, Caddyfile, compose, Keycloak realm export) + image `jag-api-rollback:2026-12-11-pre-mcp`. Setup script ran: scopes, clients `jag-mcp`/`claude-connector` (optional scopes trimmed to the two maintenance ones + `offline_access`), proxied DNS A `mcp.jagcorporate.com`, `MCP_CLIENT_SECRET` + `MCP_ENABLED=true` in `/opt/jag/jag-infra/.env`. **Live test** (jag-cron-service temporarily given the two scopes, removed after): 10 properties, 71 active tasks due Dec–Jan, add + update worked, test task deleted; swapped token 403 on /tenants, /finance/accounts and DELETE, 200 on maintenance. **Bug found live and fixed:** Keycloak reached at http://keycloak:8080 reports issuer `http://auth.jagcorporate.com:8080`, so the token exchange failed; the connector now sends X-Forwarded-Proto/Host/Port. **Still to do (Robert, ~2 min):** add the connector in claude.ai (URL `https://mcp.jagcorporate.com/mcp`, Client ID `claude-connector`) and sign in — his own passkey sign-in through Claude is not yet tested.
+
+**Keycloak issuer gotcha:** Keycloak runs with `KC_HOSTNAME` (no scheme), so it derives its issuer from each request. Internal calls to `http://keycloak:8080` see issuer `http://auth.jagcorporate.com:8080/realms/jag`, which does not match tokens issued publicly. `auth.ts forwardedHeadersFor()` sends `X-Forwarded-Proto/Host/Port` for the public origin on the exchange call. Anything else in JAG that calls Keycloak internally with a public token will hit the same thing.
+
 ## Pieces
 
 | Piece | Where |
