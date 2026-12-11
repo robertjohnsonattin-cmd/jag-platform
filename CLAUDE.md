@@ -280,7 +280,7 @@ Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELO
   - **Rotate the `jag_oracle2` SSH key** — the private key and `secrets.tar.gz` sat in OneDrive until 2026-12-09; OneDrive's recycle bin keeps them up to 30 days. Robert's call.
   - **Chavais Uche Peter Joseph** — application approved with documents. Once deposit + first month are paid: create the tenant record and lease, late fee **Percent 5**, **grace 4 days**.
   - **`unit-status-routes.test.ts` posted unsigned WhatsApp messages**, which the now-mandatory signature check refuses. Fixed and merged into `main` 2026-12-10 (signs with a fake secret, mounts the webhook with the raw body as `index.ts` does). Compiles; **not yet run against the test DB** (it needs `DATABASE_URL_PROPERTIES`; CI skips it). Run it there next time the integration tests run.
-  - **Uncommitted:** `scripts/gps-battery-report.js` and `docs/restructure-proposal-2026-12.md` (the 2027 restructure proposal; that chat ended mid-question, so the proposal was never decided).
+  - **2027 restructure proposal not yet decided** — `docs/restructure-proposal-2026-12.md` (committed 2026-12-10; review date 26 Dec 2026). The chat that wrote it ended mid-question.
 
 - **Leasing audit (2026-11-24): everything in its §2 (the 8 live bugs and the smaller items) is fixed and DEPLOYED 2026-11-25** (commit `eed13c7`, pushed; API + frontend, no migration).
   - Tenant-facing rent crons moved to 08:00–09:00 TT on the VM (2026-11-25; `docs/ops-scripts.md`). `rent-arrears-escalation.sh` is installed (`30 9 * * *`).
