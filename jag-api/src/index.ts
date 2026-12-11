@@ -218,6 +218,8 @@ app.use('/api/v1/nlcb',         nlcbRouter);
 app.use('/api/v1/dragonbridge',   dragonbridgeRouter);
 app.use('/api/v1/entertainment', entertainmentRouter);
 app.use('/api/v1/finance',       financeRouter);
+import { plannerRouter }         from './routes/planner/index';
+app.use('/api/v1/planner',       plannerRouter);
 app.use('/api/v1/files',         filesRouter);
 app.use('/api/v1/hr',            hrRouter);
 

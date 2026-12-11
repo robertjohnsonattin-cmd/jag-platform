@@ -46,6 +46,18 @@ Full rationale, benchmark and next steps: **`docs/ux-review-2026-10.md`**. Front
 
 **Naming collisions:** "Quick Expense" ≠ the mobile app's expense form (`jag-mobile/app/expense-form.tsx`) ≠ the full Expenses form. "Today"/"Needs you" ≠ the notification bell (bell = event history; Today = current state, derived on every load). "Rent" quick entry ≠ the Rent tab (narrower by design, see above).
 
+### Planner — goals, recurring obligations, weekly review (2026-12-10, NOT deployed)
+
+Restructure proposal §2.4, built first per Robert 2026-12-10. jag_family **042** (`plan_*`, owner RLS).
+
+| Piece | File | Notes |
+|---|---|---|
+| API | `jag-api/src/routes/planner/index.ts` (`/api/v1/planner`, owner only) + `lib/planner.ts` (date maths) | **Goals:** `GET /goals?year=` (each goal with its quarterly targets), `POST /goals`, `PATCH`/`DELETE /goals/:id`, `POST /goals/:id/targets`, `PATCH`/`DELETE /targets/:id` (`is_done` sets/clears `done_at`). **Obligations:** `GET /obligations` (+ `next_due`, Google status), `POST`, `PATCH`, `DELETE /obligations/:id`; `POST /obligations/statement-checklist` `{day 1–28, default 5}` reads `fin_accounts` (active, statement types) and adds one MONTHLY STATEMENT line per account not already listed (`source_type/source_id`), `party_id` = the account's `owner_entity_id`; `POST /obligations/sync-all` (409 `CALENDAR_NOT_CONFIGURED` until set up); `GET /due?from=&to=` (default today−60 … today+14; states DONE/SKIPPED/OVERDUE/DUE_TODAY/UPCOMING); `PUT`/`DELETE /obligations/:id/checks/:date` (422 `NOT_A_DUE_DATE` if the date isn't one of its due dates). **Week:** `GET /week?week_start=` (notes, top three, overdue + next 14 days, this quarter's targets, main-calendar events), `PUT /week/:monday` `{notes?, reviewed?}`, `PUT`/`DELETE /week/:monday/focus/:1-3`. `GET /calendar/status`. Due dates are computed from `frequency` + `anchor_date` (repeats only on day 1–28), never stored. |
+| Google | `lib/planner-calendar.ts` (uses `getAccessToken` from `lib/google-calendar.ts`) | **Writes** each obligation as one all-day event (RRULE for repeats, popup 09:00 the day before) to `GOOGLE_PLANNER_CALENDAR_ID`; result kept in `gcal_event_id`/`gcal_synced_at`/`gcal_error`; an event deleted in Google is recreated on the next save. **Reads** `GOOGLE_MAIN_CALENDAR_ID` (read-only) for the week view. Both must be shared with the service account. Either id empty = that link off, the Planner still works. **Not** `GOOGLE_CALENDAR_ID` (viewings, CRM, insurance, vehicles, maintenance, inspections, clinic — unchanged). |
+| Tests | `__tests__/planner.test.ts` (date maths + RLS on all six tables), `planner-routes.test.ts` (real router vs DB), `planner-calendar.test.ts` (Google faked) | DB parts need `DATABASE_URL_FAMILY`. |
+
+**Naming collisions:** "Planner" goals ≠ HR → Performance goals ≠ the Lifestyle coach's goals. "Obligations" here are only the recurring deadlines no module holds; lease/insurance/vehicle/warranty expiries stay in their modules and join a read-only obligations calendar later (proposal §2.4 item 1). "Week" here ≠ the Bar/Club weekly reports.
+
 ### Paper Inbox — scan now, file later (2026-11-30, deployed 2026-12-10)
 
 | Piece | File | Notes |

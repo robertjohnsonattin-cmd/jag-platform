@@ -24,7 +24,9 @@ const VIEWING_WINDOWS: Array<{ start: string; end: string }> = [
   { start: '16:00', end: '18:00' },
 ];
 
-async function getAccessToken(): Promise<string> {
+// Exported for lib/planner-calendar.ts, which writes to and reads from calendars other than
+// GOOGLE_CALENDAR_ID (the "JAG Planner" calendar and Robert's main calendar).
+export async function getAccessToken(): Promise<string> {
   const env = getEnv();
   if (!env.saEmail) throw new Error('Google service account not configured');
 
