@@ -145,6 +145,10 @@ services:
       TRACCAR_EVENT_TOKEN:        ${TRACCAR_EVENT_TOKEN}
       GRAFANA_ALERT_WEBHOOK_TOKEN: ${GRAFANA_ALERT_WEBHOOK_TOKEN}
       GOOGLE_CALENDAR_ID:             ${GOOGLE_CALENDAR_ID}
+      # Planner (jag_family 042): "JAG Planner" calendar it writes obligations to, and Robert's
+      # main calendar it reads for the weekly review. Empty = that link is off.
+      GOOGLE_PLANNER_CALENDAR_ID:     ${GOOGLE_PLANNER_CALENDAR_ID:-}
+      GOOGLE_MAIN_CALENDAR_ID:        ${GOOGLE_MAIN_CALENDAR_ID:-}
       GOOGLE_SERVICE_ACCOUNT_EMAIL:   ${GOOGLE_SERVICE_ACCOUNT_EMAIL}
       GOOGLE_SERVICE_ACCOUNT_KEY:     ${GOOGLE_SERVICE_ACCOUNT_KEY}
       DOCUMENSO_BASE_URL:             ${DOCUMENSO_BASE_URL}

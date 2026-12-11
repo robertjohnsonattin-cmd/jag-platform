@@ -26,6 +26,7 @@ const Ownership = lazyPage(() => import('./pages/Ownership'))
 const BrianAdmin = lazyPage(() => import('./pages/BrianAdmin'))
 const BrianPortal = lazyPage(() => import('./pages/BrianPortal'))
 const Lifestyle = lazyPage(() => import('./pages/Lifestyle'))
+const Planner = lazyPage(() => import('./pages/Planner'))
 const Fitness = lazyPage(() => import('./pages/Fitness'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Export = lazyPage(() => import('./pages/Export'))
@@ -61,6 +62,7 @@ function AppRoutes() {
         <Route path="/" element={<AppShell />}>
           <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard" element={<Dashboard />} />
+          <Route path="planner" element={<Planner />} />
           <Route path="finance" element={<Finance />} />
           <Route path="ledger" element={<Ledger />} />
           <Route path="reports" element={<Reports />} />
