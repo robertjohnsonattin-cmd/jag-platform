@@ -25,7 +25,7 @@ JAG signs in to Google as its service account
 
 ## 3. Send the two IDs to Claude in the "JAG — Main" chat
 
-During the Planner deploy they go into `/opt/jag/.env` on the VM:
+During the Planner deploy they go into `/opt/jag/jag-infra/.env` (the file `docker compose` reads — not `/opt/jag/.env`) on the VM:
 
 ```
 GOOGLE_PLANNER_CALENDAR_ID=<the …@group.calendar.google.com ID>
@@ -36,4 +36,4 @@ After the API restarts, go to Planner → Obligations and tap **Send all to Goog
 
 ## Turning it off
 
-Remove either line from `/opt/jag/.env` and restart the API. The Planner keeps working, and events already in Google stay until you delete the calendar.
+Remove either line from `/opt/jag/jag-infra/.env` (the file `docker compose` reads — not `/opt/jag/.env`) and restart the API. The Planner keeps working, and events already in Google stay until you delete the calendar.
