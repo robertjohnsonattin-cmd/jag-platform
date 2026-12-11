@@ -54,6 +54,40 @@ api.jagcorporate.com {
 	}
 }
 
+# ── mcp.jagcorporate.com — JAG connector for Claude (MCP) ───────────────────────────
+# Only the connector's own two paths reach the API; everything else is 404, so
+# this host never exposes the rest of the JAG API. The endpoint itself is off
+# unless MCP_ENABLED=true in jag-infra/.env (then it 404s inside the API too).
+# See jag-api/src/mcp/ and docs/claude-connector.md.
+
+mcp.jagcorporate.com {
+	import cloudflare_tls
+
+	request_body {
+		max_size 1MB
+	}
+
+	@connector path /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp
+	handle @connector {
+		reverse_proxy api:3000 {
+			header_up X-Real-IP {http.request.header.CF-Connecting-IP}
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up X-Forwarded-Proto https
+		}
+	}
+	handle {
+		respond 404
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		Content-Security-Policy "default-src 'none'"
+		-Server
+	}
+}
+
 # ── auth.jagcorporate.com — Keycloak 26.x ────────────────────────────────────────────
 
 auth.jagcorporate.com {
@@ -63,6 +97,11 @@ auth.jagcorporate.com {
 	request_body {
 		max_size 10MB
 	}
+
+	# MCP clients (Claude) look for authorization-server metadata at the
+	# RFC 8414 "path-inserted" address; Keycloak serves it under the realm.
+	rewrite /.well-known/oauth-authorization-server/realms/jag /realms/jag/.well-known/oauth-authorization-server
+	rewrite /.well-known/openid-configuration/realms/jag /realms/jag/.well-known/openid-configuration
 
 	reverse_proxy keycloak:8080 {
 		# Pass real client IP from Cloudflare header to upstream

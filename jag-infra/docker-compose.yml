@@ -121,6 +121,11 @@ services:
       KEYCLOAK_ISSUER_URL:        ${KEYCLOAK_ISSUER_URL}
       KEYCLOAK_REALM:             ${KEYCLOAK_REALM}
       KEYCLOAK_CLIENT_ID:         ${KEYCLOAK_CLIENT_ID}
+      # JAG connector for Claude (MCP) — off unless MCP_ENABLED=true. Secret comes from
+      # jag-infra/keycloak/setup-claude-connector.sh (client jag-mcp). docs/claude-connector.md
+      MCP_ENABLED:                ${MCP_ENABLED:-false}
+      MCP_CLIENT_SECRET:          ${MCP_CLIENT_SECRET:-}
+      MCP_PUBLIC_URL:             ${MCP_PUBLIC_URL:-https://mcp.jagcorporate.com/mcp}
       WIPAY_WEBHOOK_SECRET:       ${WIPAY_WEBHOOK_SECRET}
       WIPAY_DEFAULT_OWNER_ID:     ${WIPAY_DEFAULT_OWNER_ID}
       MINIO_ENDPOINT:             ${MINIO_ENDPOINT}
