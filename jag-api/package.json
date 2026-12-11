@@ -16,6 +16,7 @@
     "build:batch": "tsc --project ../scripts/ollama-batch/tsconfig.json"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "google-auth-library": "^10.7.0",

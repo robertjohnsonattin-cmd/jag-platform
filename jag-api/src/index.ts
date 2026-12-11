@@ -2,6 +2,8 @@ import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { corePool } from './db/index';
 import { logger } from './lib/logger';
+import { mcpEnabled, loadMcpConfig } from './mcp/config';
+import { createMcpRouter } from './mcp/router';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3000);
@@ -95,6 +97,13 @@ app.use('/internal/documenso-webhook', express.json({ limit: '10mb' }), documens
 
 // ── JSON body parser (all other routes) ───────────────────────────────────────
 app.use(express.json());
+
+// ── JAG connector for Claude (MCP) — off unless MCP_ENABLED=true ─────────────
+// Public at https://mcp.jagcorporate.com/mcp (Caddy → api:3000). See src/mcp/.
+if (mcpEnabled()) {
+  app.use(createMcpRouter({ cfg: loadMcpConfig() }));
+  logger.info({ entity: 'MCP', action: 'ENABLED' });
+}
 
 // ── Health endpoints ───────────────────────────────────────────────────────────
 // Not under /api/v1/ — infrastructure probes used by Docker and load balancers.

@@ -5,6 +5,7 @@ import { corePool } from '../db/index';
 import { logger } from '../lib/logger';
 import { err } from '../lib/response';
 import type { RLSContext } from './rls';
+import { mcpExchangeClientId, mcpOAuthClientId } from '../mcp/config';
 
 // Augment Express Request so route handlers can access req.rlsCtx without casting.
 declare global {
@@ -221,6 +222,23 @@ async function resolveBrianContext(): Promise<{ userId: string; tenantId: string
 //
 // X-Tenant-ID header: optional. Provide when the authenticated user holds roles in
 // multiple tenants and the client knows which tenant context is required for this call.
+// Routes a token obtained by the Claude connector (azp = jag-mcp) may call.
+// Read: property list, scheduled-maintenance list/get. Write: create, update,
+// complete. No delete, nothing else in the API.
+const MCP_ALLOWED: Array<[string, RegExp]> = [
+  ['GET',   /^\/api\/v1\/properties\/?$/],
+  ['GET',   /^\/api\/v1\/properties\/scheduled-maintenance\/?$/],
+  ['GET',   /^\/api\/v1\/properties\/scheduled-maintenance\/[0-9a-f-]{36}$/],
+  ['POST',  /^\/api\/v1\/properties\/scheduled-maintenance\/?$/],
+  ['PATCH', /^\/api\/v1\/properties\/scheduled-maintenance\/[0-9a-f-]{36}$/],
+  ['POST',  /^\/api\/v1\/properties\/scheduled-maintenance\/[0-9a-f-]{36}\/complete$/],
+];
+
+export function mcpTokenAllowed(method: string, originalUrl: string): boolean {
+  const path = originalUrl.split('?')[0];
+  return MCP_ALLOWED.some(([m, re]) => m === method.toUpperCase() && re.test(path));
+}
+
 export function requireAuth() {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const authHeader = req.headers.authorization;
@@ -242,6 +260,20 @@ export function requireAuth() {
       const keycloakSub = payload.sub;
       if (!keycloakSub) {
         err(res, 401, 'INVALID_TOKEN', 'Token is missing, expired, or invalid.');
+        return;
+      }
+
+      // JAG connector for Claude (src/mcp): the API only checks the issuer, so
+      // tokens minted for Claude must be fenced off here. Claude's own sign-in
+      // tokens never work on the API; tokens the connector obtains by token
+      // exchange only reach the scheduled-maintenance routes it needs.
+      const azp = (payload as { azp?: string }).azp;
+      if (azp && azp === mcpOAuthClientId()) {
+        err(res, 401, 'TOKEN_NOT_FOR_API', 'This token is for the Claude connector, not the JAG API.');
+        return;
+      }
+      if (azp && azp === mcpExchangeClientId() && !mcpTokenAllowed(req.method, req.originalUrl)) {
+        err(res, 403, 'MCP_ROUTE_NOT_ALLOWED', 'The Claude connector may not use this endpoint.');
         return;
       }
 
