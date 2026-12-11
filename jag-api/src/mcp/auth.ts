@@ -74,6 +74,24 @@ export function requireScope(caller: McpCaller, scope: string): void {
 
 type FetchFn = typeof fetch;
 
+/**
+ * Keycloak (hostname v2, KC_HOSTNAME without a scheme) derives its issuer from
+ * the request. Reached internally at http://keycloak:8080 it calls itself
+ * http://auth.jagcorporate.com:8080/realms/jag, so a token Claude got from the
+ * public https issuer fails "subject_token validation". Sending the public
+ * origin as X-Forwarded-* (Keycloak runs with KC_PROXY_HEADERS=xforwarded)
+ * makes the internal call see the public issuer. Found live 2026-12-11.
+ */
+export function forwardedHeadersFor(cfg: McpConfig): Record<string, string> {
+  const pub = new URL(cfg.issuer);
+  if (pub.origin === new URL(cfg.tokenUrl).origin) return {};
+  return {
+    'X-Forwarded-Proto': pub.protocol.replace(':', ''),
+    'X-Forwarded-Host': pub.hostname,
+    'X-Forwarded-Port': pub.port || (pub.protocol === 'https:' ? '443' : '80'),
+  };
+}
+
 /** Swaps Claude's token for a jag-mcp token for the same user. Caches until shortly before expiry. */
 export class TokenExchanger {
   private cache = new Map<string, { token: string; until: number }>();
@@ -96,7 +114,7 @@ export class TokenExchanger {
     });
     const r = await this.fetchFn(this.cfg.tokenUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...forwardedHeadersFor(this.cfg) },
       body,
       signal: AbortSignal.timeout(8000),
     });

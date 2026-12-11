@@ -271,3 +271,31 @@ describe('settings', () => {
     expect(() => loadMcpConfig({ KEYCLOAK_URL: 'http://k', KEYCLOAK_REALM: 'jag' } as NodeJS.ProcessEnv)).toThrow(/MCP_CLIENT_SECRET/);
   });
 });
+
+describe('token exchange (auth.ts)', () => {
+  test('internal Keycloak call carries the public origin so the issuer matches', async () => {
+    const { TokenExchanger } = await import('../mcp/auth');
+    const seen: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+    const fetchFn = (async (url: string | URL, init?: RequestInit) => {
+      seen.push({ url: String(url), headers: init?.headers as Record<string, string>, body: String(init?.body) });
+      return new Response(JSON.stringify({ access_token: 'API-TOKEN', expires_in: 300 }), { status: 200 });
+    }) as typeof fetch;
+    const ex = new TokenExchanger(cfg, fetchFn);
+    expect(await ex.exchange('claude-token')).toBe('API-TOKEN');
+    expect(await ex.exchange('claude-token')).toBe('API-TOKEN'); // cached
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe('http://keycloak:8080/realms/jag/protocol/openid-connect/token');
+    expect(seen[0].headers).toEqual(expect.objectContaining({
+      'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'auth.jagcorporate.com', 'X-Forwarded-Port': '443',
+    }));
+    expect(seen[0].body).toContain('grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange');
+    expect(seen[0].body).toContain('client_id=jag-mcp');
+  });
+
+  test('Keycloak refusal becomes a clear error without echoing the token', async () => {
+    const { TokenExchanger } = await import('../mcp/auth');
+    const fetchFn = (async () => new Response(JSON.stringify({ error: 'invalid_token', error_description: 'subject_token validation failure' }), { status: 400 })) as unknown as typeof fetch;
+    await expect(new TokenExchanger(cfg, fetchFn).exchange('secret-claude-token')).rejects.toThrow(/invalid_token/);
+    await expect(new TokenExchanger(cfg, fetchFn).exchange('secret-claude-token')).rejects.not.toThrow(/secret-claude-token/);
+  });
+});
