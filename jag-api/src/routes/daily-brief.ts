@@ -1,15 +1,13 @@
-// Owner morning brief over WhatsApp
+// Owner morning brief — by EMAIL (free). Switched from WhatsApp 2026-12-10 at Robert's
+// request: Meta charges per template message; Gmail SMTP costs nothing.
 //
-// GET  /api/v1/daily-brief          the brief as JSON + the text it would send (no side effects)
-// POST /api/v1/daily-brief/send     send it to JAG_OWNER_PHONE  { force?: boolean }
+// GET  /api/v1/daily-brief          the brief as JSON + the text/subject it would send (no side effects)
+// POST /api/v1/daily-brief/send     email it to OWNER_BRIEF_EMAIL (default: SMTP_USER)  { force?: boolean }
 //
-// Called daily by jag-infra/scripts/daily-brief.sh (jag-cron-service → owner
-// context). Quiet days (nothing to act on) send nothing unless force=true.
-// Uses approved template `jag_owner_daily_brief`; if that send fails (e.g. the
-// template is still PENDING at Meta) it falls back to a free-form text, which
-// Meta only delivers if Robert has messaged the business number in the last
-// 24 hours — so the fallback is best-effort and the response says which path
-// was used.
+// Called daily by jag-infra/scripts/daily-brief.sh (jag-cron-service → owner context).
+// Quiet days (nothing to act on) send nothing unless force=true.
+// WhatsApp is no longer used for the brief: nothing here calls lib/whatsapp.ts, so no
+// Meta charge. The old template `jag_owner_daily_brief` is unused (never sent = never billed).
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
@@ -17,8 +15,8 @@ import { requireAuth } from '../middleware/auth';
 import { requireOwner } from '../middleware/owner';
 import { logger } from '../lib/logger';
 import { ok, err } from '../lib/response';
-import { sendTemplate, sendText } from '../lib/whatsapp';
-import { buildOwnerBrief, briefHasItems, briefTemplateParams, briefAsText } from '../lib/owner-brief';
+import { emailConfigured, sendEmail } from '../lib/email';
+import { buildOwnerBrief, briefHasItems, briefAsText, briefEmail } from '../lib/owner-brief';
 
 export const dailyBriefRouter = Router();
 dailyBriefRouter.use(requireAuth());
@@ -26,10 +24,13 @@ dailyBriefRouter.use(requireOwner());
 
 const SendSchema = z.object({ force: z.boolean().default(false) }).strict();
 
+const briefRecipient = (): string | undefined => process.env.OWNER_BRIEF_EMAIL || process.env.SMTP_USER || undefined;
+
 dailyBriefRouter.get('/', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const brief = await buildOwnerBrief(req.rlsCtx.ownerId);
-    ok(res, { brief, has_items: briefHasItems(brief), text: briefAsText(brief) });
+    const mail = briefEmail(brief);
+    ok(res, { brief, has_items: briefHasItems(brief), subject: mail.subject, text: briefAsText(brief), email_configured: emailConfigured() });
   } catch (e) { next(e); }
 });
 
@@ -37,8 +38,11 @@ dailyBriefRouter.post('/send', async (req: Request, res: Response, next: NextFun
   try {
     const parsed = SendSchema.safeParse(req.body ?? {});
     if (!parsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Body may only contain { force: boolean }.'); return; }
-    const to = process.env.JAG_OWNER_PHONE;
-    if (!to) { err(res, 503, 'OWNER_PHONE_NOT_SET', 'JAG_OWNER_PHONE is not configured.'); return; }
+    const to = briefRecipient();
+    if (!emailConfigured() || !to) {
+      err(res, 503, 'EMAIL_NOT_SET', 'Email is not set up: SMTP_USER and SMTP_PASS (Gmail app password) are needed.');
+      return;
+    }
 
     const { ownerId } = req.rlsCtx;
     const brief = await buildOwnerBrief(ownerId);
@@ -48,27 +52,14 @@ dailyBriefRouter.post('/send', async (req: Request, res: Response, next: NextFun
       return;
     }
 
-    let via: 'template' | 'text' | null = null;
-    let templateError: string | null = null;
     try {
-      await sendTemplate({
-        to,
-        templateName: 'jag_owner_daily_brief',
-        components: [{ type: 'body', parameters: briefTemplateParams(brief).map(text => ({ type: 'text', text })) }],
-      });
-      via = 'template';
+      await sendEmail({ to, ...briefEmail(brief) });
     } catch (e) {
-      templateError = (e as Error).message;
-      try {
-        await sendText({ to, body: briefAsText(brief) });
-        via = 'text';
-      } catch (e2) {
-        logger.error({ entity: 'OWNER_BRIEF', action: 'SEND_FAILED', user_id: ownerId, template_error: templateError, text_error: (e2 as Error).message });
-        err(res, 502, 'BRIEF_SEND_FAILED', 'WhatsApp send failed (template and text fallback).');
-        return;
-      }
+      logger.error({ entity: 'OWNER_BRIEF', action: 'SEND_FAILED', user_id: ownerId, via: 'email', error_message: (e as Error).message });
+      err(res, 502, 'BRIEF_SEND_FAILED', 'Emailing the brief failed.');
+      return;
     }
-    logger.info({ entity: 'OWNER_BRIEF', action: 'SENT', user_id: ownerId, via, template_error: templateError });
-    ok(res, { sent: true, via, template_error: templateError, brief });
+    logger.info({ entity: 'OWNER_BRIEF', action: 'SENT', user_id: ownerId, via: 'email' });
+    ok(res, { sent: true, via: 'email', brief });
   } catch (e) { next(e); }
 });

@@ -178,6 +178,10 @@ services:
       JAG_MANAGER_NAME:               ${JAG_MANAGER_NAME}
       JAG_MANAGER_PHONE:              ${JAG_MANAGER_PHONE}
       JAG_OWNER_PHONE:                ${JAG_OWNER_PHONE}
+      # Morning brief by email (lib/email.ts): Robert's Gmail + a Gmail app password. Empty = brief not sent.
+      SMTP_USER:                      ${SMTP_USER:-}
+      SMTP_PASS:                      ${SMTP_PASS:-}
+      OWNER_BRIEF_EMAIL:              ${OWNER_BRIEF_EMAIL:-}
       PUBLIC_APPLY_BASE_URL:          ${PUBLIC_APPLY_BASE_URL}
       # Found missing 2026-07-25 — same docker-compose env-wiring gap as the other
       # entries above. .env had real values but the api container never saw them,

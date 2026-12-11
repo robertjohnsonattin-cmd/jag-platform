@@ -20,8 +20,8 @@
 | `sla-monitor.sh` | */30 * | every 30 min | Mark open maintenance tickets where SLA hours exceeded; creates BREACH update log |
 | `stale-listing-alert.sh` | 09:00 | 05:00 | WhatsApp alert to Robert for units LISTED >14 days without a booked viewing; deduped via `stale_alert_sent_at` on prop_units |
 | `gps-battery-monitor.sh` | 0 * * * * | every hour | Poll Traccar positions API for batteryLevel on all non-RETIRED trackers; insert into `gps_battery_log`; fire low-battery JAG notification (≤20%, deduped 8h) |
-| `daily-brief.sh` | 11:00 | 07:00 | **Added 2026-10-21.** `POST /daily-brief/send` → WhatsApp template `jag_owner_daily_brief` to `JAG_OWNER_PHONE` with today's "Needs you" counts; skips quiet days. Pre-create + chown `/var/log/jag-daily-brief.log`. `FORCE=true` for a test send |
-| `create-daily-brief-template.sh` | one-time | — | Submits `jag_owner_daily_brief` (UTILITY, 8 vars) to Meta. Never delete it while PENDING — edit after approval instead |
+| `daily-brief.sh` | 11:00 | 07:00 | **Added 2026-10-21; by email since 2026-12-10.** `POST /daily-brief/send` → **emails** today's "Needs you" counts to Robert (API env `SMTP_USER` + `SMTP_PASS` Gmail app password, optional `OWNER_BRIEF_EMAIL`); skips quiet days. Log `complete … "via":"email"`. Pre-create + chown `/var/log/jag-daily-brief.log`. `FORCE=true` sends even on a quiet day (use it once after setup to test). |
+| `create-daily-brief-template.sh` | — (retired 2026-12-10) | — | Submitted WhatsApp template `jag_owner_daily_brief` (UTILITY) to Meta. **No longer used:** the brief goes by email (free). The template can stay on Meta unused (never sent = never billed) or be deleted in WhatsApp Manager. Do not re-run. |
 | `setup-minio-policy.sh` | one-time | — | Create `jag-app-buckets` IAM policy + attach to jag_app user; re-run after MinIO data wipe |
 | `fdw-rotate-password.sh` | manual | — | Resync FDW USER MAPPING passwords after jag_app PG credential rotation |
 
