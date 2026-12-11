@@ -46,7 +46,7 @@ Full rationale, benchmark and next steps: **`docs/ux-review-2026-10.md`**. Front
 
 **Naming collisions:** "Quick Expense" ≠ the mobile app's expense form (`jag-mobile/app/expense-form.tsx`) ≠ the full Expenses form. "Today"/"Needs you" ≠ the notification bell (bell = event history; Today = current state, derived on every load). "Rent" quick entry ≠ the Rent tab (narrower by design, see above).
 
-### Planner — goals, recurring obligations, weekly review (2026-12-10, NOT deployed)
+### Planner — goals, recurring obligations, weekly review (2026-12-10, DEPLOYED 2026-12-11 03:22 UTC)
 
 Restructure proposal §2.4, built first per Robert 2026-12-10. jag_family **042** (`plan_*`, owner RLS).
 
