@@ -275,6 +275,13 @@ so they must not depend on remembering to open a file. Full detail is one `Read`
 
 Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELOG.md`**.
 
+- **Chat consolidation 2026-12-10 — loose ends gathered from 23 archived Claude chats** (all their code was already merged into `main` and pushed; the "JAG — Main" chat is now the one pinned JAG chat). Still open:
+  - **DB-backup pull hung 2026-12-10:** the `JAG-DB-Backup-Pull` scheduled task started 11:58, logged its last line at 11:59:36 (pulled the 12-09 MinIO mirror) and was still "Running" 8 h later; E: was not plugged in. Cancel it in Task Scheduler and re-run with E: connected. The retry-for-E: logic (`357d6c1`) never got reached, so the hang is earlier (the VM pull) — worth a timeout on that step. Log: `%USERPROFILE%\JAG-DB-Backups\pull-backups.log`.
+  - **Rotate the `jag_oracle2` SSH key** — the private key and `secrets.tar.gz` sat in OneDrive until 2026-12-09; OneDrive's recycle bin keeps them up to 30 days. Robert's call.
+  - **Chavais Uche Peter Joseph** — application approved with documents. Once deposit + first month are paid: create the tenant record and lease, late fee **Percent 5**, **grace 4 days**.
+  - **`unit-status-routes.test.ts` posted unsigned WhatsApp messages**, which the now-mandatory signature check refuses. Fixed on branch `fix/sign-unit-status-webhook-test` (signs with a fake secret, mounts the webhook with the raw body as `index.ts` does). Compiles; **not yet run against the test DB** (it needs `DATABASE_URL_PROPERTIES`). Merge after a DB run passes.
+  - **Uncommitted:** `scripts/gps-battery-report.js` and `docs/restructure-proposal-2026-12.md` (the 2027 restructure proposal; that chat ended mid-question, so the proposal was never decided).
+
 - **Leasing audit (2026-11-24): everything in its §2 (the 8 live bugs and the smaller items) is fixed and DEPLOYED 2026-11-25** (commit `eed13c7`, pushed; API + frontend, no migration).
   - Tenant-facing rent crons moved to 08:00–09:00 TT on the VM (2026-11-25; `docs/ops-scripts.md`). `rent-arrears-escalation.sh` is installed (`30 9 * * *`).
   - **Expect after deploy:** the morning brief's late count rises, because every unpaid month past due is now LATE. The first escalation run may also queue approvals for months 7–20 days overdue; review them before approving.

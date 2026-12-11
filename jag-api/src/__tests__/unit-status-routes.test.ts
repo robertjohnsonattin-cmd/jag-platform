@@ -19,6 +19,10 @@ const OWNER = 'f5000000-0000-0000-0001-000000000001';
 process.env.NOTIFY_OWNER_USER_ID = OWNER;
 process.env.JAG_OWNER_ID = OWNER;
 process.env.JAG_OWNER_PHONE = '18680000001';
+// The webhook refuses unsigned POSTs (whatsapp-webhook-signature.test.ts), so the
+// bot tests below sign their messages with this fake secret.
+const WA_SECRET = 'test-app-secret-not-real';
+process.env.WHATSAPP_APP_SECRET = WA_SECRET;
 
 jest.mock('../lib/minio', () => ({
   BUCKET_PHOTOS: 'x', BUCKET_DOCUMENTS: 'x', BUCKET_SIGNED_DOCUMENTS: 'x',
@@ -39,6 +43,7 @@ jest.mock('../lib/notifications', () => ({ enqueueNotification: jest.fn().mockRe
 
 import express, { type Request, type Response, type NextFunction } from 'express';
 import request from 'supertest';
+import { createHmac } from 'crypto';
 import { Pool, type PoolClient } from 'pg';
 import { withOwnerRLS, type RLSContext } from '../middleware/rls';
 import { sendText, sendList, sendTemplate } from '../lib/whatsapp';
@@ -65,7 +70,14 @@ const waitFor = async (check: () => boolean, ms = 5000) => {
 describe_('unit status in the routes — jag_properties (STD-03)', () => {
   let pool: Pool;
   let app: express.Express;
-  const tx = async <R>(fn: (c: PoolClient) => Promise<R>): Promise<R> => {
+  // POST to the bot signed the way Meta signs it (X-Hub-Signature-256 over the raw body).
+  const postWhatsApp = (payload: unknown) => {
+    const body = JSON.stringify(payload);
+    const sig = 'sha256=' + createHmac('sha256', WA_SECRET).update(body).digest('hex');
+    return request(app).post('/whatsapp')
+      .set('Content-Type', 'application/json').set('X-Hub-Signature-256', sig).send(body);
+  };
+  const tx =async <R>(fn: (c: PoolClient) => Promise<R>): Promise<R> => {
     const c = await pool.connect();
     try { return await withOwnerRLS(c, ctx, fn); } finally { c.release(); }
   };
@@ -88,6 +100,19 @@ describe_('unit status in the routes — jag_properties (STD-03)', () => {
     const { whatsappWebhookRouter } = await import('../routes/internal/whatsapp-webhook');
 
     app = express();
+    // Same mount as src/index.ts: raw body kept for the HMAC check, before express.json().
+    app.use('/whatsapp', express.raw({ type: 'application/json', limit: '1mb' }),
+      (req: Request, _res: Response, next: NextFunction) => {
+        const buf = req.body as Buffer;
+        (req as Request & { rawBody?: Buffer }).rawBody = Buffer.isBuffer(buf) ? buf : Buffer.alloc(0);
+        try {
+          req.body = Buffer.isBuffer(buf) && buf.length ? JSON.parse(buf.toString('utf8')) : {};
+        } catch {
+          req.body = {};
+        }
+        next();
+      },
+      whatsappWebhookRouter);
     app.use(express.json());
     app.use((req: Request, _res: Response, next: NextFunction) => { req.rlsCtx = ctx; next(); });
     app.use('/public/book', publicBookingRouter);
@@ -97,7 +122,6 @@ describe_('unit status in the routes — jag_properties (STD-03)', () => {
     app.use('/properties/units/:id', listingRouter);
     app.use('/properties/units', unitsListRouter);
     app.use('/properties/:propertyId/units', unitsRouter);
-    app.use('/whatsapp', whatsappWebhookRouter);
     app.use((e: Error, _req: Request, res: Response, _next: NextFunction) => { res.status(500).json({ error: e.message }); });
 
     await tx(async c => {
@@ -177,7 +201,7 @@ describe_('unit status in the routes — jag_properties (STD-03)', () => {
     (sendList as jest.Mock).mockClear();
     (sendText as jest.Mock).mockClear();
     const msg = { from: '18685550999', id: 'wamid.f5-in-1', type: 'text', text: { body: 'Hi, is the apartment available?' } };
-    const r = await request(app).post('/whatsapp').send({ entry: [{ changes: [{ value: { messages: [msg] } }] }] });
+    const r = await postWhatsApp({ entry: [{ changes: [{ value: { messages: [msg] } }] }] });
     expect(r.status).toBe(200);
     await waitFor(() => (sendList as jest.Mock).mock.calls.length + (sendText as jest.Mock).mock.calls.length > 0);
     // Two advertised units (R1 free, R5 on notice), so the bot asks which one.
@@ -192,7 +216,7 @@ describe_('unit status in the routes — jag_properties (STD-03)', () => {
       from: '18685550999', id: 'wamid.f5-in-2', type: 'interactive',
       interactive: { type: 'list_reply', list_reply: { id: `unit_${U(2)}`, title: 'Barataria' } },
     };
-    await request(app).post('/whatsapp').send({ entry: [{ changes: [{ value: { messages: [tap] } }] }] });
+    await postWhatsApp({ entry: [{ changes: [{ value: { messages: [tap] } }] }] });
     await waitFor(() => (sendText as jest.Mock).mock.calls.length > 0);
     expect((sendText as jest.Mock).mock.calls[0][0].body).toMatch(/no longer available/);
   });
