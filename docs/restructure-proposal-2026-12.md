@@ -101,7 +101,9 @@ simply become the second step after the Inbox and stop being separate front door
 - **Family email:** each family mailbox gets a Gmail filter that forwards only bills and
   statements (matched by sender) to Robert's main Gmail, where they pick up the `JAG-Intake`
   label. Personal mail is never forwarded. Robert sets the filters up in each account. JAG
-  doesn't need access to those mailboxes.
+  doesn't need access to those mailboxes. **Superseded 2026-12-10 (§5a):** each mailbox is
+  now read and triaged where it lives; this forwarding is kept only as the fallback for
+  accounts the triage job can't sign in to.
 - **WhatsApp, Facebook and LinkedIn:** for now the rule is to forward or screenshot anything with a
   document or a commitment into the Inbox (phone share-sheet → JAG PWA). A later option
   is forwarding to the JAG WhatsApp number. **Before** that is considered, fix the known
@@ -296,24 +298,36 @@ listing content for the other 24 units.
   low-stock list and an order list per supplier, using the same "low → list" logic as Supplies.
 
 **Email (new requirement):** Robert manages several addresses of his own plus his parents'
-and sometimes his daughter's, and wants one inbox that can be filtered and triaged. This
-widens §2.2's "forward bills only" idea. Suggested shape (needs Robert's answers first: which
-addresses, which providers, and whether each family member is happy for all their mail, not
-just bills, to come through):
-1. **One hub mailbox** (Robert's main Gmail). Each other account forwards to it; a filter per
-   address adds a label (Mom, Dad, Daughter, Business…) so every message shows whose it is.
-   Replies go out from the right address via Gmail "Send mail as".
-2. **Triage on top:** a scheduled job reads the hub and labels each message Action needed /
-   Bill-statement / Appointment / FYI / Promo. Bills and statements go to the JAG Inbox (§2.2),
-   dates go to the Planner and the JAG calendar, and the morning brief lists "emails that need
-   you". It never sends, deletes or unsubscribes without Robert's OK.
-3. On the phone, the Gmail app's "All inboxes" view already shows several accounts in one list
-   with no setup, as a stopgap until 1–2 exist.
+and sometimes his daughter's, and wants one inbox that can be filtered and triaged.
+
+**Decided 2026-12-10: read each mailbox where it lives — no forwarding of all mail.**
+Forwarding everything into one hub was considered and dropped: it copies every message into
+Robert's account, and free Google storage (15 GB, shared by Gmail, Drive and Photos) would
+fill with other people's promotions and attachments. Instead:
+1. **Reading:** every account is added to the Gmail app on Robert's phone, whose **"All
+   inboxes"** view shows them in one list. Nothing is copied; each account keeps using its own
+   storage. Robert can start this now.
+2. **Triage:** a scheduled job signs in to **each account directly** (one-time OAuth sign-in per
+   account, read and label only) and sorts every new message into Action needed /
+   Bill-statement / Appointment / FYI / Promo, applying the label in that account. Bills and
+   statements go to the JAG Inbox (§2.2), dates go to the Planner and the JAG calendar, and
+   the morning brief gives one combined list of "emails that need you", tagged with whose mail
+   it is (from Parties, §2.1). It never sends, deletes or unsubscribes without Robert's OK.
+3. **Fallback — forward only what matters:** for any account Robert can't or shouldn't sign
+   in to, that account forwards only bills, statements, banks, government and mail from real
+   people to Robert's main Gmail (the original §2.2 idea). Promotions and newsletters stay
+   behind, so storage barely moves.
+4. **Consent:** parents and daughter agree before their account is signed in to the triage
+   job. Their mail stays in their own accounts; JAG stores only the labels and the items
+   that need action (bills, dates), not the mailboxes.
+
+Still needed from Robert: the list of addresses, which provider each is on (Gmail, Outlook,
+other — non-Gmail accounts need a different sign-in), and which accounts use the fallback.
 
 **Order now:** Planner + Google Calendar link (Jan wks 1–2) → Parties (Jan wks 3–4) →
 Inventory with Sell list, Supplies and bar reorder levels (Feb) → Obligations calendar (Mar) →
-single Inbox including email triage (Mar–Apr) → Person/Place pages (Q2). The email hub
-forwarding (step 1) is setup work Robert can do any time; it doesn't wait for the build.
+single Inbox including email triage (Mar–Apr) → Person/Place pages (Q2). Adding the accounts
+to the Gmail app (step 1) is setup Robert can do any time; it doesn't wait for the build.
 
 ---
 
