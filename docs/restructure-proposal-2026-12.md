@@ -267,6 +267,56 @@ listing content for the other 24 units.
 
 ---
 
+## 5a. Robert's answers so far (2026-12-10) and the resulting plan
+
+**Decided:**
+- **Planner goes first**, and it is **tied to Google Calendar**, not standalone. Plan: Google
+  Calendar stays the place for time (appointments, reminders on the phone). The Planner holds
+  goals, recurring obligations and the weekly review. JAG **writes** every dated obligation
+  into one dedicated "JAG" Google calendar (one-way, as viewings, CRM follow-ups, insurance,
+  vehicle, maintenance, inspection and clinic events already are via `lib/google-calendar.ts`)
+  and **reads** Robert's main calendar read-only, so the weekly review and morning brief show
+  appointments next to deadlines. No two-way editing sync (conflicts, duplicates).
+- **Inventory: go with the proposal as written** (tiers A/B/C, TT$1,500 Tier A threshold,
+  locations first, QR labels, phone Quick Capture). Robert: "any suggestion you make, I'll go
+  with and we'll see if it works."
+- **Sell list** (new): items get a status Keep → For sale → Listed → Sold / Donated / Dumped,
+  with asking price, condition and photos. A "For sale" screen pulls them out separately and
+  produces a ready-to-paste Facebook Marketplace post (text + photos to download; Marketplace
+  has no posting API for individuals, so posting stays manual) or an auction lot sheet (PDF).
+  Sold price is recorded as income. Tier C things can go straight onto the sell list with one
+  photo and a price, without full capture.
+- **Kitchen / household supplies** (new): a quick "Supplies" list for staples, one tap to mark
+  each Full / Low / Out (counts optional). Low and Out items build a shopping list that can be
+  shared to WhatsApp and appears in the morning brief. Built on IMS items (`reorder_point` and
+  `GET /items/low-stock` already exist, and the Inventory screen already flags low stock in red),
+  located under Home → Kitchen.
+- **JAG Entertainment bar stock** (new): `ent_products.stock_qty` already goes down with every
+  sale on a tab, but there is no reorder level or alert. Add a reorder level per product, a
+  low-stock list and an order list per supplier, using the same "low → list" logic as Supplies.
+
+**Email (new requirement):** Robert manages several addresses of his own plus his parents'
+and sometimes his daughter's, and wants one inbox that can be filtered and triaged. This
+widens §2.2's "forward bills only" idea. Suggested shape (needs Robert's answers first: which
+addresses, which providers, and whether each family member is happy for all their mail, not
+just bills, to come through):
+1. **One hub mailbox** (Robert's main Gmail). Each other account forwards to it; a filter per
+   address adds a label (Mom, Dad, Daughter, Business…) so every message shows whose it is.
+   Replies go out from the right address via Gmail "Send mail as".
+2. **Triage on top:** a scheduled job reads the hub and labels each message Action needed /
+   Bill-statement / Appointment / FYI / Promo. Bills and statements go to the JAG Inbox (§2.2),
+   dates go to the Planner and the JAG calendar, and the morning brief lists "emails that need
+   you". It never sends, deletes or unsubscribes without Robert's OK.
+3. On the phone, the Gmail app's "All inboxes" view already shows several accounts in one list
+   with no setup, as a stopgap until 1–2 exist.
+
+**Order now:** Planner + Google Calendar link (Jan wks 1–2) → Parties (Jan wks 3–4) →
+Inventory with Sell list, Supplies and bar reorder levels (Feb) → Obligations calendar (Mar) →
+single Inbox including email triage (Mar–Apr) → Person/Place pages (Q2). The email hub
+forwarding (step 1) is setup work Robert can do any time; it doesn't wait for the build.
+
+---
+
 ## 6. What this proposal deliberately does not change
 
 - Any locked architecture decision in `CLAUDE.md`. Parties sits **on top of** Finance Option
