@@ -72,7 +72,7 @@ Restructure proposal §2.4, built first per Robert 2026-12-10. jag_family **042*
 
 **Naming collisions:** "Paper Inbox" ≠ the WhatsApp **Inbox** (Properties) ≠ Finance → **Documents** (`fin_document_jobs`, loan/investment/insurance statements) ≠ DocVault ≠ the rent-slip OCR. "Archived" here = "not an expense, kept", unrelated to the statement watcher's `Archive\` folder.
 
-### Bank rules · receipt scan · morning WhatsApp brief (2026-10-21)
+### Bank rules · receipt scan · morning brief (2026-10-21; brief by EMAIL since 2026-12-10)
 
 | Piece | File | Notes |
 |---|---|---|
@@ -82,8 +82,8 @@ Restructure proposal §2.4, built first per Robert 2026-12-10. jag_family **042*
 | Rules UI | `jag-web/src/components/finance/BankRulesPanel.tsx` (Finance → Banking → **Rules**, `?tab=bank-rules`) + `TransactionsPanel.tsx` review modal ("Always file bank lines containing this…") + `lib/bankRules.ts` | Live preview while typing; "Also file these N now". **Not** the AI `suggested_category` — a rule is deterministic. |
 | Receipt scan API | `POST /finance/paper-inbox` (since 2026-11-30; `POST /expenses/scan-receipt` removed) + `lib/receipt-ocr.ts` | Gemini reads total/date/vendor/category/payment hint/fuel litres. Distinct from `lib/rent-payment-ocr.ts` (tenant WhatsApp slips). |
 | Receipt scan UI | `components/quick/QuickExpenseDialog.tsx` + `lib/imageCompress.ts` | Camera / gallery → shrunk on the phone to ≤1600px JPEG (~150–300 KB from 3–12 MB) → uploaded to the Paper Inbox (stored + read) → pre-fill → on Save, `link-expense` makes it the expense's receipt. An abandoned scan waits in the Paper Inbox. |
-| Morning brief API | `jag-api/src/routes/daily-brief.ts` (`GET /daily-brief`, `POST /daily-brief/send`, owner-only) + `lib/owner-brief.ts` | Counts the same items as the web **Needs you** panel; sends template `jag_owner_daily_brief` to `JAG_OWNER_PHONE`, falling back to free text (only delivered inside Meta's 24h window). Quiet days send nothing unless `force`. Counts only — no tenant names leave for Meta. |
-| Morning brief cron | `jag-infra/scripts/daily-brief.sh` (11:00 UTC / 07:00 TT) + one-time `create-daily-brief-template.sh` | See `docs/ops-scripts.md`. |
+| Morning brief API | `jag-api/src/routes/daily-brief.ts` (`GET /daily-brief` preview incl. `subject` + `email_configured`, `POST /daily-brief/send {force?}`, owner-only) + `lib/owner-brief.ts` (`briefEmail()`) + `lib/email.ts` | Counts the same items as the web **Needs you** panel and **emails** them (Gmail SMTP as `SMTP_USER` with a Gmail app password `SMTP_PASS`; to `OWNER_BRIEF_EMAIL`, default `SMTP_USER`). Subject "JAG brief, <date>: N things need you"; HTML rows link into the app. Quiet days send nothing unless `force`. 503 `EMAIL_NOT_SET` without the two vars; 503 `BRIEF_SEND_FAILED` if Gmail refuses (not 502: Cloudflare replaces 502 bodies) — **no WhatsApp fallback**. Until 2026-12-10 this sent paid WhatsApp template `jag_owner_daily_brief`; retired at Robert's request (Meta charges per template message). Test: `__tests__/daily-brief-email.test.ts`. |
+| Morning brief cron | `jag-infra/scripts/daily-brief.sh` (11:00 UTC / 07:00 TT) | See `docs/ops-scripts.md`. `create-daily-brief-template.sh` is retired (WhatsApp brief no longer sent). |
 
 **Naming collisions:** "Rules" tab ≠ Properties WhatsApp *Approvals*; "receipt" here = an expense receipt photo, ≠ the rent **receipts** sent to tenants (`jag_rent_receipt_full_v2`) and ≠ deposit receipts. "Daily brief" ≠ the `/morning` Claude skill and ≠ the notification bell's daily digest tier.
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# JAG — Owner morning brief over WhatsApp
+# JAG — Owner morning brief by email
 #
 # Runs daily at 11:00 UTC (07:00 TT). Calls POST /daily-brief/send, which counts
 # the same "Needs you" items the web Home screen shows (late rent, payment slips
 # to confirm, WhatsApp approvals, P1/P2 repairs, expenses to approve / drafts,
-# leases ending ≤60 days, insurance renewals) and sends them to JAG_OWNER_PHONE
-# using template jag_owner_daily_brief. Quiet days (nothing to act on) send
-# nothing — the API decides that, not this script.
+# leases ending ≤60 days, insurance renewals) and EMAILS them to Robert
+# (OWNER_BRIEF_EMAIL / SMTP_USER in the API's env). Free. Until 2026-12-10 this
+# went out as a paid WhatsApp template; that is retired. Quiet days (nothing to
+# act on) send nothing — the API decides that, not this script.
 #
 # ── SETUP (run once) ──────────────────────────────────────────────────────────
 #   sudo touch /var/log/jag-daily-brief.log && sudo chown ubuntu:ubuntu /var/log/jag-daily-brief.log
@@ -63,6 +64,4 @@ fi
 
 SENT=$(echo "$RESPONSE" | jq -r '.data.sent')
 VIA=$(echo "$RESPONSE" | jq -r '.data.via // "none"')
-SEV="INFO"
-[[ "$VIA" == "text" ]] && SEV="WARN"   # template not usable (yet) — text only reaches him inside Meta's 24h window
-log "complete" "$SEV" "\"sent\":$SENT,\"via\":\"$VIA\""
+log "complete" "INFO" "\"sent\":$SENT,\"via\":\"$VIA\""

@@ -2,13 +2,14 @@ import { withOwnerRLS } from '../middleware/rls';
 import { propertiesPool, familyPool } from '../db/index';
 import { logger } from './logger';
 
-// The morning WhatsApp brief — the same "Needs you" items the web Home screen
-// shows (jag-web components/home/TodayPanel.tsx), counted server-side so a
-// cron job can send them to Robert's phone before he thinks to open the app.
+// The morning brief — the same "Needs you" items the web Home screen shows
+// (jag-web components/home/TodayPanel.tsx), counted server-side so a cron job
+// can email them to Robert before he thinks to open the app.
 //
-// Counts only, never names or amounts per tenant: this text goes through
-// Meta's servers. Each source is independent — one failing query just reports
-// as "?" rather than killing the whole brief.
+// Sent by EMAIL since 2026-12-10 (free; was WhatsApp template
+// `jag_owner_daily_brief`, which Meta charges per message — retired).
+// Counts only, never names or amounts per tenant. Each source is independent —
+// one failing query just reports as "?" rather than killing the whole brief.
 
 export interface OwnerBrief {
   dateLabel: string;
@@ -89,10 +90,9 @@ const ttd = (v: number) =>
 const c = (v: number | null) => (v == null ? '?' : String(v));
 
 /**
- * The 8 body variables of WhatsApp template `jag_owner_daily_brief` — order
- * matters and must match the approved template text (see
- * jag-infra/scripts/create-daily-brief-template.sh). Meta forbids newlines in
- * variables, so each is a short single-line value.
+ * The brief's 8 values as short single-line strings, in display order
+ * (date, rent late, slips, approvals, repairs, expenses, leases, insurance).
+ * Originally the WhatsApp template's variables; now feeds the email.
  */
 export function briefTemplateParams(b: OwnerBrief): string[] {
   return [
@@ -107,7 +107,7 @@ export function briefTemplateParams(b: OwnerBrief): string[] {
   ];
 }
 
-/** Same content as plain text — fallback while the template awaits Meta approval. */
+/** The brief as plain text (the email's text part). */
 export function briefAsText(b: OwnerBrief): string {
   const p = briefTemplateParams(b);
   return [
@@ -123,4 +123,46 @@ export function briefAsText(b: OwnerBrief): string {
     '',
     'Open JAG to deal with these: https://jagcorporate.com',
   ].join('\n');
+}
+
+const LINES: [label: string, idx: number, href: string][] = [
+  ['Rent late', 1, '/properties?tab=rent'],
+  ['Payment slips to confirm', 2, '/properties?tab=rent'],
+  ['WhatsApp messages awaiting your OK', 3, '/properties?tab=approvals'],
+  ['Urgent repairs (P1/P2)', 4, '/properties?tab=maintenance'],
+  ['Expenses', 5, '/expenses'],
+  ['Leases ending within 60 days', 6, '/properties?tab=renewals'],
+  ['Insurance renewals due', 7, '/finance?tab=insurance'],
+];
+
+const esc = (s: string) => s.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] as string));
+
+/** How many of the brief's lines need action (for the subject line). */
+export function briefItemCount(b: OwnerBrief): number {
+  return [
+    b.rentLate?.count, b.slipsToConfirm, b.waApprovals, b.urgentRepairs,
+    (b.expensesToApprove ?? 0) + (b.expenseDrafts ?? 0), b.leasesEnding60d, b.insuranceRenewals,
+  ].filter(v => (v ?? 0) > 0).length;
+}
+
+/** The morning brief as an email: subject, plain text and a simple HTML version. */
+export function briefEmail(b: OwnerBrief, appUrl = 'https://jagcorporate.com'): { subject: string; text: string; html: string } {
+  const p = briefTemplateParams(b);
+  const n = briefItemCount(b);
+  const subject = n === 0
+    ? `JAG brief, ${p[0]}: nothing needs you`
+    : `JAG brief, ${p[0]}: ${n} thing${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} you`;
+  const rows = LINES.map(([label, idx, href]) => {
+    const v = p[idx];
+    const hot = !/^0( to approve, 0 drafts)?$/.test(v);
+    return `<tr><td style="padding:6px 12px 6px 0;color:#334155">${esc(label)}</td>`
+      + `<td style="padding:6px 0;font-weight:${hot ? 700 : 400};color:${hot ? '#b45309' : '#64748b'}">`
+      + `<a href="${appUrl}${href}" style="color:inherit;text-decoration:none">${esc(v)}</a></td></tr>`;
+  }).join('');
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;max-width:520px">`
+    + `<p style="margin:0 0 12px">Good morning. Your JAG brief for <b>${esc(p[0])}</b>:</p>`
+    + `<table style="border-collapse:collapse">${rows}</table>`
+    + `<p style="margin:16px 0 0"><a href="${appUrl}/dashboard" style="background:#d4a017;color:#0f172a;padding:8px 14px;border-radius:6px;text-decoration:none;font-weight:700">Open JAG</a></p>`
+    + `<p style="margin:16px 0 0;font-size:12px;color:#94a3b8">Sent by JAG at 7:00 each morning when something needs you.</p></div>`;
+  return { subject, text: briefAsText(b), html };
 }
