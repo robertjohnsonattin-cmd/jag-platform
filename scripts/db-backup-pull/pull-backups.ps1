@@ -61,6 +61,69 @@ function Log($msg) {
     Add-Content -Path $LogFile -Value $line
 }
 
+# Hard time limits on every ssh/scp call. The keepalive options above were not
+# enough: on 2026-12-10 a one-line `test -f` check over ssh hung from 11:59 for
+# 8+ hours until it was killed by hand, and because the scheduled task skips a
+# new run while one is still going (and only stops a run after 72 h), one hang
+# can block several days of backups. Quick commands get 60 s; copies and the
+# remote tar get longer. On timeout the process and its children (scp starts
+# its own ssh) are killed, an ERROR is logged, and the run ends with exit 1.
+$QuickTimeoutSec = 60
+$TarTimeoutSec   = 600
+$CopyTimeoutSec  = 1800
+$script:timedOut = $false
+
+# Quote one argument the way the Windows C runtime (ssh.exe, scp.exe) parses it.
+function ConvertTo-NativeArg([string]$a) {
+    if ($a -ne '' -and $a -notmatch '[\s"]') { return $a }
+    $out = '"'; $bs = 0
+    foreach ($ch in $a.ToCharArray()) {
+        if ($ch -eq '\') { $bs++; continue }
+        if ($ch -eq '"') { $out += ('\' * (2 * $bs + 1)) + '"' }
+        else             { $out += ('\' * $bs) + $ch }
+        $bs = 0
+    }
+    return $out + ('\' * (2 * $bs)) + '"'
+}
+
+# Run ssh/scp with a time limit. Returns @{ ExitCode; Output; TimedOut }.
+# ExitCode is -1 on timeout. Output is stdout as one trimmed string ('' if none).
+function Invoke-Remote([string]$Exe, [string[]]$ArgList, [int]$TimeoutSec, [string]$What) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ($ArgList | ForEach-Object { ConvertTo-NativeArg $_ }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        # /T takes the child ssh that scp starts. Start-Process, not `& taskkill 2>&1`,
+        # which throws under $ErrorActionPreference = "Stop" in Windows PowerShell 5.1.
+        Start-Process -FilePath "taskkill.exe" -ArgumentList "/T /F /PID $($p.Id)" -WindowStyle Hidden -Wait
+        $p.WaitForExit(10000) | Out-Null
+        # Log writes to the output stream; send it to the host so it isn't returned.
+        Log "ERROR: $What timed out after $TimeoutSec s - killed" | Write-Host
+        $script:timedOut = $true
+        return @{ ExitCode = -1; Output = ''; TimedOut = $true }
+    }
+    $p.WaitForExit()   # flush the async readers
+    $stdout = "$($outTask.Result)".Trim()
+    $stderr = "$($errTask.Result)".Trim()
+    if ($p.ExitCode -ne 0 -and $stderr) {
+        Log "  ${What}: $(($stderr -split "`r?`n")[0])" | Write-Host
+    }
+    return @{ ExitCode = $p.ExitCode; Output = $stdout; TimedOut = $false }
+}
+function Invoke-Ssh([string]$Cmd, [int]$TimeoutSec, [string]$What) {
+    Invoke-Remote "ssh.exe" ($SshArgs + @($VmHost, $Cmd)) $TimeoutSec $What
+}
+function Invoke-Scp([string]$From, [string]$To, [int]$TimeoutSec, [string]$What) {
+    Invoke-Remote "scp.exe" ($SshArgs + @("-q", $From, $To)) $TimeoutSec $What
+}
+
 if (-not (Test-Path $LocalRoot)) {
     New-Item -ItemType Directory -Path $LocalRoot -Force | Out-Null
 }
@@ -70,7 +133,7 @@ Log "=== pull-backups start ==="
 # Ask the VM directly which date-named backup dirs actually exist (VM runs on UTC,
 # this workstation runs on local time -- don't guess date strings, query reality).
 $listCmd = "ls -1 /opt/jag/backups/ 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' | sort -r | head -3"
-$remoteDirs = & ssh @SshArgs $VmHost $listCmd
+$remoteDirs = @((Invoke-Ssh $listCmd $QuickTimeoutSec "listing backup dirs on the VM").Output -split "`r?`n" | Where-Object { $_.Trim() })
 
 if (-not $remoteDirs) {
     Log "WARNING: could not list any date-named backup dirs on the VM - VM backup may not have run"
@@ -90,9 +153,9 @@ foreach ($dateDir in $remoteDirs) {
 
     Log "Pulling $remotePath to $localPath"
     $remoteSpec = "${VmHost}:${remotePath}/*.dump"
-    & scp @SshArgs -q $remoteSpec "$localPath\"
-    if ($LASTEXITCODE -ne 0) {
-        Log "WARNING: scp exited $LASTEXITCODE for $dateDir"
+    $r = Invoke-Scp $remoteSpec "$localPath\" $CopyTimeoutSec "scp of $dateDir dumps"
+    if ($r.ExitCode -ne 0) {
+        Log "WARNING: scp exited $($r.ExitCode) for $dateDir"
     } else {
         $pulled++
     }
@@ -104,14 +167,14 @@ foreach ($dateDir in $remoteDirs) {
     # notes on scp -r reliability).
     $remoteTar = "/tmp/minio-buckets-$dateDir.tar.gz"
     $checkCmd = "test -d '$remotePath/minio-buckets' && echo yes || echo no"
-    $hasMinio = (& ssh @SshArgs $VmHost $checkCmd).Trim()
+    $hasMinio = (Invoke-Ssh $checkCmd $QuickTimeoutSec "minio-buckets check for $dateDir").Output
     if ($hasMinio -eq "yes") {
         $tarCmd = "tar -czf '$remoteTar' -C '$remotePath' minio-buckets"
-        & ssh @SshArgs $VmHost $tarCmd
-        if ($LASTEXITCODE -eq 0) {
+        $r = Invoke-Ssh $tarCmd $TarTimeoutSec "remote tar of minio-buckets for $dateDir"
+        if ($r.ExitCode -eq 0) {
             $localTar = Join-Path $localPath "minio-buckets.tar.gz"
-            & scp @SshArgs -q "${VmHost}:${remoteTar}" $localTar
-            if ($LASTEXITCODE -eq 0) {
+            $r = Invoke-Scp "${VmHost}:${remoteTar}" $localTar $CopyTimeoutSec "scp of minio-buckets tar for $dateDir"
+            if ($r.ExitCode -eq 0) {
                 # cd into the target dir and use a relative filename only --
                 # both git-bash tar and Windows' native tar.exe misparse any
                 # "C:\..." argument as a remote host:path tape spec, so side-
@@ -129,7 +192,7 @@ foreach ($dateDir in $remoteDirs) {
             } else {
                 Log "WARNING: scp of minio-buckets tar failed for $dateDir"
             }
-            & ssh @SshArgs $VmHost "rm -f '$remoteTar'"
+            Invoke-Ssh "rm -f '$remoteTar'" $QuickTimeoutSec "removing remote minio tar for $dateDir" | Out-Null
         } else {
             Log "WARNING: remote tar of minio-buckets failed for $dateDir"
         }
@@ -138,10 +201,10 @@ foreach ($dateDir in $remoteDirs) {
     # Secrets bundle (.env files + Keycloak realm export) -- single small
     # file already, plain scp is fine, no tar-then-scp needed.
     $checkSecretsCmd = "test -f '$remotePath/secrets.tar.gz' && echo yes || echo no"
-    $hasSecrets = (& ssh @SshArgs $VmHost $checkSecretsCmd).Trim()
+    $hasSecrets = (Invoke-Ssh $checkSecretsCmd $QuickTimeoutSec "secrets.tar.gz check for $dateDir").Output
     if ($hasSecrets -eq "yes") {
-        & scp @SshArgs -q "${VmHost}:${remotePath}/secrets.tar.gz" "$localPath\"
-        if ($LASTEXITCODE -eq 0) {
+        $r = Invoke-Scp "${VmHost}:${remotePath}/secrets.tar.gz" "$localPath\" $CopyTimeoutSec "scp of secrets.tar.gz for $dateDir"
+        if ($r.ExitCode -eq 0) {
             Log "Pulled secrets.tar.gz for $dateDir"
         } else {
             Log "WARNING: scp of secrets.tar.gz failed for $dateDir"
@@ -226,5 +289,8 @@ foreach ($mirror in $Mirrors) {
     }
 }
 
+if ($script:timedOut) {
+    Log "ERROR: at least one VM call timed out this run - some of today's backup may be missing locally"
+}
 Log "=== pull-backups done ==="
-if ($mirrorFailed) { exit 1 }
+if ($mirrorFailed -or $script:timedOut) { exit 1 }
