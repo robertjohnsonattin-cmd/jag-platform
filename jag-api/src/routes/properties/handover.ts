@@ -1,3 +1,4 @@
+// GET    /api/v1/properties/handover/upcoming?days=30
 // GET    /api/v1/properties/handover/:unitId
 // POST   /api/v1/properties/handover
 // PATCH  /api/v1/properties/handover/:id
@@ -18,6 +19,7 @@ import { getObjectStream, BUCKET_SIGNED_DOCUMENTS } from '../../lib/minio';
 import { checklistLease } from '../../lib/tenant-lookup';
 import PDFDocument from 'pdfkit';
 import { CURRENT_SQL, OCCUPYING_SQL } from '../../lib/lease-stages';
+import { upcomingHandoversTx } from '../../lib/leasing-handoffs';
 
 export const handoverRouter = Router();
 
@@ -103,6 +105,23 @@ handoverRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
       );
       return r;
     });
+    res.json(ok(rows));
+  } catch (e) { next(e); }
+});
+
+// Move-ins (signed leases not yet moved in) and move-outs (leases on notice) due
+// in the next `days` days, each with its checklist if one exists — so the
+// Handover tab opens on what's coming instead of a property/unit picker
+// (leasing-flow audit §4 item 4).
+const UpcomingQuery = z.object({ days: z.coerce.number().int().min(1).max(180).default(30) });
+
+handoverRouter.get('/upcoming', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ownerId = req.rlsCtx.userId;
+    if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
+    const parsed = UpcomingQuery.safeParse(req.query);
+    if (!parsed.success) return void res.status(422).json(err('days must be 1 to 180', 'VALIDATION_ERROR'));
+    const rows = await withOwnerRLS(propertiesPool, ownerId, client => upcomingHandoversTx(client, parsed.data.days));
     res.json(ok(rows));
   } catch (e) { next(e); }
 });

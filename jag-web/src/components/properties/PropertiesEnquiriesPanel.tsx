@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, Fragment } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { tenancyApi } from '../../api/tenancy'
 import { propertiesApi } from '../../api/properties'
 import type { Property, Unit } from '../../types/properties'
@@ -28,6 +29,8 @@ export default function PropertiesEnquiriesPanel({ focusId }: { focusId?: string
   const qc = useQueryClient()
   const [selected, setSelected] = useState<string | null>(focusId ?? null)
   const [stageFilter, setStageFilter] = useState('')
+  const [, setSearchParams] = useSearchParams()
+  const goTab = (tab: string, focus: string) => setSearchParams({ tab, focus }, { replace: true })
 
   // Deep-link from a notification click (?tab=enquiries&focus=<id>).
   useEffect(() => { if (focusId) setSelected(focusId) }, [focusId])
@@ -274,6 +277,29 @@ export default function PropertiesEnquiriesPanel({ focusId }: { focusId?: string
                 </select>
               )}
             </div>
+
+            {/* Closed automatically after 30 days with no contact (lib/leasing-handoffs.ts). */}
+            {detail['closed_reason'] === 'NO_RESPONSE_30D' && (
+              <p className="text-xs text-slate-400 bg-slate-700/40 border border-slate-600 rounded p-2">
+                {t('tenancy.closedNoResponse', 'Closed automatically: no contact for 30 days. A new message from this number opens a fresh enquiry; set the stage back to reopen this one.')}
+              </p>
+            )}
+
+            {/* Where this lead went next (leasing-flow audit §4 item 7) */}
+            {(Boolean(detail['application_id']) || Boolean(detail['lease_id'])) && (
+              <div className="flex flex-wrap gap-3 text-xs">
+                {Boolean(detail['application_id']) && (
+                  <button onClick={() => goTab('applications', String(detail['application_id']))} className="text-blue-400 hover:text-blue-300">
+                    {t('tenancy.openApplicationStatus', 'Application ({{status}}) →', { status: String(detail['application_status'] ?? '').toLowerCase() })}
+                  </button>
+                )}
+                {Boolean(detail['lease_id']) && (
+                  <button onClick={() => goTab('leases', String(detail['lease_id']))} className="text-blue-400 hover:text-blue-300">
+                    {t('tenancy.openLease', 'Open lease →')}
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Off-platform steps: log a viewing / enter an application by hand */}
             <ManualIntakeActions enquiry={detail} />

@@ -417,8 +417,16 @@ enquiriesRouter.get('/:id', async (req: Request, res: Response, next: NextFuncti
         // with only a unit (or given one by a logged viewing) has no property_id.
         `SELECT e.*, u.unit_number, COALESCE(p.name, up.name) AS property_name,
                 (SELECT max(v.scheduled_at) FROM prop_viewings v
-                  WHERE v.enquiry_id = e.id AND v.status = 'COMPLETED') AS completed_viewing_at
+                  WHERE v.enquiry_id = e.id AND v.status = 'COMPLETED') AS completed_viewing_at,
+                -- Where this lead went next, for the links on the enquiry (leasing-flow audit §4 item 7).
+                ap.id AS application_id, ap.status AS application_status,
+                (SELECT la.id FROM prop_lease_agreements la
+                  WHERE la.application_id = ap.id ORDER BY la.created_at DESC LIMIT 1) AS lease_id
          FROM prop_enquiries e
+         LEFT JOIN LATERAL (
+           SELECT a.id, a.status FROM prop_applications a
+            WHERE a.enquiry_id = e.id ORDER BY a.created_at DESC LIMIT 1
+         ) ap ON true
          LEFT JOIN prop_units u ON u.id = e.unit_id
          LEFT JOIN prop_properties p ON p.id = e.property_id
          LEFT JOIN prop_properties up ON up.id = u.property_id

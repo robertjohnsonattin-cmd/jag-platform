@@ -6,6 +6,9 @@
 // POST   /api/v1/properties/applications/:id/upload-doc
 // GET    /api/v1/properties/applications/:id/documents
 // POST   /api/v1/properties/applications/:id/create-tenant
+// GET    /api/v1/properties/applications/:id/other-applicants
+// POST   /api/v1/properties/applications/:id/set-up-lease
+// POST   /api/v1/properties/applications/:id/reopen
 // GET    /api/v1/properties/applications/form.pdf
 // DELETE /api/v1/properties/applications/:id
 
@@ -20,6 +23,10 @@ import { minioClient, getObjectStream, getObjectStat, ensureBucket, mediaObjectK
 import { sendTemplate } from '../../lib/whatsapp';
 import { generateApplicationFormPDF } from '../../lib/application-form-pdf';
 import type { PoolClient } from 'pg';
+import {
+  createTenantFromApplicationTx, setUpLeaseFromApplicationTx, declineOtherApplicantsTx,
+  otherApplicantsTx, reopenApplicationTx, HandoffError, type DeclinedApplicant,
+} from './leasing-handoffs';
 
 export const applicationsRouter = Router();
 
@@ -160,7 +167,10 @@ applicationsRouter.get('/', async (req: Request, res: Response, next: NextFuncti
       if (tenantId) { vals.push(tenantId); conds.push(`a.tenant_id = $${vals.length}`); }
       const where = conds.length ? ' AND ' + conds.join(' AND ') : '';
       const { rows: r } = await client.query(
-        `SELECT a.*, u.unit_number, u.property_id, p.name AS property_name
+        `SELECT a.*, u.unit_number, u.property_id, p.name AS property_name,
+                (SELECT la.status FROM prop_lease_agreements la
+                  WHERE la.application_id = a.id AND la.status NOT IN ('EXPIRED','TERMINATED')
+                  ORDER BY la.created_at DESC LIMIT 1) AS lease_status
          FROM prop_applications a
          JOIN prop_units u ON u.id = a.unit_id
          LEFT JOIN prop_properties p ON p.id = u.property_id
@@ -198,10 +208,19 @@ applicationsRouter.get('/:id', async (req: Request, res: Response, next: NextFun
 
     const row = await withOwnerRLS(propertiesPool, ownerId, async client => {
       const { rows } = await client.query(
-        `SELECT a.*, u.unit_number, u.property_id, p.name AS property_name
+        `SELECT a.*, u.unit_number, u.property_id, p.name AS property_name,
+                u.rent_amount AS unit_rent_amount,
+                e.stage AS enquiry_stage, e.prospect_name AS enquiry_name,
+                -- The lease set up from this application (migration 068), for the link to it.
+                la.id AS lease_id, la.status AS lease_status
          FROM prop_applications a
          JOIN prop_units u ON u.id = a.unit_id
          LEFT JOIN prop_properties p ON p.id = u.property_id
+         LEFT JOIN prop_enquiries e ON e.id = a.enquiry_id
+         LEFT JOIN LATERAL (
+           SELECT id, status FROM prop_lease_agreements
+            WHERE application_id = a.id ORDER BY (status NOT IN ('EXPIRED','TERMINATED')) DESC, created_at DESC LIMIT 1
+         ) la ON true
          WHERE a.id = $1 AND a.owner_id = $2`,
         [id, ownerId],
       );
@@ -250,10 +269,17 @@ applicationsRouter.post('/:id/decide', async (req: Request, res: Response, next:
       const { rows } = await client.query(
         `UPDATE prop_applications
          SET status = $1, rejection_reason = $2, decision_at = NOW(), decided_by = $3
-         WHERE id = $4 AND owner_id = $5 RETURNING *`,
+         WHERE id = $4 AND owner_id = $5 AND status IN ('PENDING','UNDER_REVIEW') RETURNING *`,
         [decision, rejection_reason ?? null, ownerId, id, ownerId],
       );
       const app = rows[0] ?? null;
+      // A decision is made once (leasing-flow audit §3.3): a second click, or a
+      // stale screen, used to flip an approved applicant to rejected silently.
+      // Changing it now needs POST /:id/reopen.
+      if (!app) {
+        const { rows: [cur] } = await client.query(`SELECT status FROM prop_applications WHERE id = $1`, [id]);
+        if (cur) throw new HandoffError(409, 'ALREADY_DECIDED', `This application is already ${String(cur.status).toLowerCase()}. Reopen it to change the decision.`);
+      }
       // Keep the enquiry's stage in step with the decision — before this the
       // enquiry sat at APPLICATION_RECEIVED forever after an approval.
       if (app?.enquiry_id) {
@@ -277,7 +303,7 @@ applicationsRouter.post('/:id/decide', async (req: Request, res: Response, next:
       }
     }
     res.json(ok(row));
-  } catch (e) { next(e); }
+  } catch (e) { handoffError(res, next, e); }
 });
 
 // POST /:id/upload-doc — multipart/form-data (file + doc_type)
@@ -369,13 +395,15 @@ const CreateTenantFromAppSchema = z.object({
   last_name:  z.string().max(100).optional(),
 }).strict();
 
-const DOC_TYPE_MAP: Record<string, string> = {
-  payslip_1: 'payslip', payslip_2: 'payslip', payslip_3: 'payslip',
-};
+function handoffError(res: Response, next: NextFunction, e: unknown): void {
+  if (e instanceof HandoffError) return void res.status(e.status).json(err(e.message, e.code));
+  next(e);
+}
 
 // POST /api/v1/properties/applications/:id/create-tenant
-// Creates a prop_property_tenants record from an APPROVED application and
-// copies all prop_application_documents into prop_tenant_documents.
+// Creates (or, safely, reuses) the tenant record for an APPROVED application and
+// copies its documents into the tenant vault. Repeating it returns the same
+// tenant — it used to make a second one (leasing-handoffs.ts).
 applicationsRouter.post('/:id/create-tenant', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const ownerId = req.rlsCtx.userId;
@@ -383,82 +411,107 @@ applicationsRouter.post('/:id/create-tenant', async (req: Request, res: Response
     const { id } = IdParam.parse(req.params);
     const body = CreateTenantFromAppSchema.parse(req.body);
 
-    const result = await withOwnerRLS(propertiesPool, ownerId, async client => {
-      const { rows: appRows } = await client.query(
-        `SELECT * FROM prop_applications WHERE id = $1 AND owner_id = $2`,
-        [id, ownerId],
-      );
-      const app = appRows[0];
-      if (!app) throw Object.assign(new Error('Application not found'), { status: 404, code: 'NOT_FOUND' });
-      if (app.status !== 'APPROVED') throw Object.assign(new Error('Application must be APPROVED before creating a tenant'), { status: 409, code: 'INVALID_STATUS' });
+    const result = await withOwnerRLS(propertiesPool, ownerId, client => createTenantFromApplicationTx(client, ownerId, id, body));
+    logger.info({ entity: 'PROPERTIES', action: 'TENANT_FROM_APPLICATION', application_id: id, tenant_id: String(result.tenant.id), docs_copied: result.docs_copied, reused: result.reused, user_id: ownerId });
+    res.status(result.reused ? 200 : 201).json(ok(result));
+  } catch (e) { handoffError(res, next, e); }
+});
 
-      // Derive first/last name — use body override if provided, else split full_name on first space
-      const fullName: string = app.full_name ?? '';
-      const spaceIdx = fullName.indexOf(' ');
-      const derivedFirst = spaceIdx > 0 ? fullName.slice(0, spaceIdx) : fullName;
-      const derivedLast  = spaceIdx > 0 ? fullName.slice(spaceIdx + 1) : null;
-      const firstName = body.first_name ?? derivedFirst;
-      const lastName  = body.last_name  !== undefined ? (body.last_name || null) : derivedLast;
+// GET /api/v1/properties/applications/:id/other-applicants
+// Undecided applications for the same unit, so the set-up dialog can offer to decline them.
+applicationsRouter.get('/:id/other-applicants', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ownerId = req.rlsCtx.userId;
+    if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
+    const { id } = IdParam.parse(req.params);
+    const rows = await withOwnerRLS(propertiesPool, ownerId, client => otherApplicantsTx(client, id));
+    res.json(ok(rows.map(r => ({ id: r.id, full_name: r.full_name, has_phone: Boolean(r.phone) }))));
+  } catch (e) { next(e); }
+});
 
-      const { rows: tenantRows } = await client.query(
-        `INSERT INTO prop_property_tenants
-           (owner_id, first_name, last_name, phone, email, identification_number,
-            date_of_birth, employer_name, employment_type,
-            nationality, permanent_address, occupation, work_address, work_telephone, whatsapp_alt,
-            occupants_count, occupants_detail,
-            emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
-            emergency_contact_2_name, emergency_contact_2_phone, emergency_contact_2_relation,
-            last_modified_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NOW())
-         RETURNING *`,
-        [ownerId, firstName, lastName, app.phone ?? null, app.email ?? null, app.national_id ?? null,
-         app.date_of_birth ?? null, app.employer_name ?? null, app.employment_type ?? null,
-         app.nationality ?? null, app.permanent_address ?? null, app.occupation ?? null,
-         app.work_address ?? null, app.work_telephone ?? null, app.whatsapp_alt ?? null,
-         app.occupants_count ?? null, app.occupants_detail ?? null,
-         app.emergency_contact_name ?? null, app.emergency_contact_phone ?? null, app.emergency_contact_relation ?? null,
-         app.emergency_contact_2_name ?? null, app.emergency_contact_2_phone ?? null, app.emergency_contact_2_relation ?? null],
-      );
-      const tenant = tenantRows[0];
+const DateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const SetUpLeaseSchema = z.object({
+  start_date:       DateStr.optional(),
+  end_date:         DateStr.nullable().optional(),
+  monthly_rent:     z.number().positive().optional(),
+  security_deposit: z.number().min(0).optional(),
+  payment_due_day:  z.number().int().min(1).max(28).optional(),
+  first_name:       z.string().min(1).max(100).optional(),
+  last_name:        z.string().max(100).optional(),
+  /** WhatsApp the approval to this applicant when this call approves (default true, as /decide). */
+  notify_applicant: z.boolean().optional(),
+  /** Decline the other undecided applicants for this unit (default false). */
+  decline_others:   z.boolean().optional(),
+  /** WhatsApp the declined applicants (default true when declining). */
+  notify_declined:  z.boolean().optional(),
+}).strict();
 
-      // Copy application documents → tenant vault
-      const { rows: appDocs } = await client.query(
-        `SELECT * FROM prop_application_documents WHERE application_id = $1`,
-        [id],
-      );
-      for (const doc of appDocs) {
-        const mappedType: string = DOC_TYPE_MAP[doc.doc_type as string] ?? (doc.doc_type as string);
-        await client.query(
-          `INSERT INTO prop_tenant_documents
-             (owner_id, tenant_id, doc_type, label, minio_object_key, file_name, source, application_id)
-           VALUES ($1,$2,$3,$4,$5,$6,'APPLICATION',$7)`,
-          [ownerId, tenant.id, mappedType, doc.label, doc.minio_object_key, doc.file_name, id],
-        );
-      }
+// POST /api/v1/properties/applications/:id/set-up-lease
+// One step from an applicant to a draft lease (leasing-flow audit §4 item 1):
+// approves if undecided, makes or reuses the tenant, marks the enquiry CONVERTED,
+// opens a DRAFT lease pre-filled from the unit (rent = asking rent, deposit = one
+// month, starts the 1st of next month unless given) and optionally declines the
+// other applicants. Safe to repeat: returns the same tenant and draft.
+applicationsRouter.post('/:id/set-up-lease', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ownerId = req.rlsCtx.userId;
+    if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
+    const { id } = IdParam.parse(req.params);
+    const parsed = SetUpLeaseSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return void res.status(422).json(err('Request body validation failed.', 'VALIDATION_ERROR'));
+    const b = parsed.data;
 
-      // Any deposit taken right after approval (linked via application_id, before
-      // this tenant record existed) now has somewhere to point -- see prop_deposits
-      // migration 052 and the deposit-creation resolution in deposits.ts.
-      await client.query(
-        `UPDATE prop_deposits SET tenant_id = $1 WHERE application_id = $2 AND tenant_id IS NULL`,
-        [tenant.id, id],
-      );
-
-      // Link the application itself back to the tenant it produced -- otherwise
-      // this trail dead-ends the moment the tenant exists (see migration 053).
-      await client.query(`UPDATE prop_applications SET tenant_id = $1 WHERE id = $2`, [tenant.id, id]);
-
-      logger.info({ entity: 'PROPERTIES', action: 'TENANT_FROM_APPLICATION', application_id: id, tenant_id: tenant.id, docs_copied: appDocs.length, user_id: ownerId });
-      return { tenant, docs_copied: appDocs.length };
+    const { result, declined } = await withOwnerRLS(propertiesPool, ownerId, async client => {
+      const r = await setUpLeaseFromApplicationTx(client, ownerId, id,
+        { start_date: b.start_date, end_date: b.end_date, monthly_rent: b.monthly_rent,
+          security_deposit: b.security_deposit, payment_due_day: b.payment_due_day },
+        { first_name: b.first_name, last_name: b.last_name });
+      const d: DeclinedApplicant[] = b.decline_others ? await declineOtherApplicantsTx(client, ownerId, id) : [];
+      return { result: r, declined: d };
     });
 
-    res.status(201).json(ok(result));
-  } catch (e: unknown) {
-    const ex = e as { status?: number; code?: string; message: string };
-    if (ex.status === 404) return void res.status(404).json(err(ex.message, 'NOT_FOUND'));
-    if (ex.status === 409) return void res.status(409).json(err(ex.message, ex.code ?? 'CONFLICT'));
-    next(e);
-  }
+    // WhatsApps go after the commit, so a send failure never undoes the set-up.
+    const app = result.application;
+    if (result.approved_now && b.notify_applicant !== false && app.phone) {
+      try {
+        await sendTemplate({ to: String(app.phone), templateName: 'jag_enq_approved',
+          components: [{ type: 'body', parameters: [{ type: 'text', text: String(app.full_name ?? '') }] }] });
+      } catch (e) { logger.warn({ entity: 'PROPERTIES', action: 'WA_DECIDE_FAILED', error_message: (e as Error).message }); }
+    }
+    let declinedNotified = 0;
+    if (declined.length && b.notify_declined !== false) {
+      for (const d of declined) {
+        if (!d.phone) continue;
+        try {
+          await sendTemplate({ to: d.phone, templateName: 'jag_enq_declined',
+            components: [{ type: 'body', parameters: [{ type: 'text', text: d.full_name }] }] });
+          declinedNotified++;
+        } catch (e) { logger.warn({ entity: 'PROPERTIES', action: 'WA_DECLINE_OTHERS_FAILED', error_message: (e as Error).message }); }
+      }
+    }
+
+    logger.info({ entity: 'PROPERTIES', action: 'APPLICATION_SET_UP_LEASE', application_id: id, lease_id: result.lease.id,
+      tenant_id: String(result.tenant.id), lease_created: result.lease_created, tenant_reused: result.tenant_reused,
+      declined: declined.length, user_id: ownerId });
+    res.status(result.lease_created ? 201 : 200).json(ok({
+      application: app, tenant: result.tenant, tenant_reused: result.tenant_reused,
+      lease: result.lease, lease_created: result.lease_created, approved_now: result.approved_now,
+      declined: declined.map(d => ({ id: d.id, full_name: d.full_name })), declined_notified: declinedNotified,
+    }));
+  } catch (e) { handoffError(res, next, e); }
+});
+
+// POST /api/v1/properties/applications/:id/reopen
+// Puts a decided application back to UNDER_REVIEW. Refused once a lease exists for it.
+applicationsRouter.post('/:id/reopen', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ownerId = req.rlsCtx.userId;
+    if (!ownerId) return void res.status(401).json(err('Unauthorised', 'UNAUTHORIZED'));
+    const { id } = IdParam.parse(req.params);
+    const row = await withOwnerRLS(propertiesPool, ownerId, client => reopenApplicationTx(client, id));
+    logger.info({ entity: 'PROPERTIES', action: 'APPLICATION_REOPENED', application_id: id, user_id: ownerId });
+    res.json(ok(row));
+  } catch (e) { handoffError(res, next, e); }
 });
 
 // DELETE /api/v1/properties/applications/:id — Owner only, hard delete.

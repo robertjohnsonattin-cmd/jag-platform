@@ -12,9 +12,8 @@ import { useAuth } from '../../auth/AuthProvider'
 import { fmtTTD, fmtDate } from '../../lib/entities'
 import FileUpload from '../ui/FileUpload'
 import ConfirmDeleteModal from '../ui/ConfirmDeleteModal'
-import { EditLeaseModal, EndLeaseModal } from './LeaseEditModals'
-import { MoveInModal, NoticeModal } from './LeaseLifecycleModals'
-import { useLeaseStageLabel, leaseStageClass, isOccupying, isDraft, isEnded } from '../../lib/leaseStages'
+import { LeaseStageActions, LeaseNextStep } from './LeaseStageActions'
+import { useLeaseStageLabel, leaseStageClass, isOccupying } from '../../lib/leaseStages'
 import { unitStatusClass, useUnitStatusLabel, useUnitStatusDetail, useNotListableReason, isOccupied } from '../../lib/unitStatus'
 import { useNavigate } from 'react-router-dom'
 import type { InsurancePolicy } from '../../types/finance'
@@ -211,7 +210,7 @@ function AddPropertyModal({ onClose, onCreated }: { onClose: () => void; onCreat
 }
 
 // ─── Add Lease Modal ──────────────────────────────────────────────────────────
-function AddLeaseModal({ propertyId, onClose, onCreated }: { propertyId: string; onClose: () => void; onCreated: () => void }) {
+export function AddLeaseModal({ propertyId, onClose, onCreated }: { propertyId: string; onClose: () => void; onCreated: () => void }) {
   const { t } = useTranslation()
   const { data: tenants = [] } = useQuery({ queryKey: ['properties', 'tenants'], queryFn: () => propertiesApi.getTenants() })
   const { data: units = [] } = useQuery({ queryKey: ['properties', propertyId, 'units'], queryFn: () => propertiesApi.getUnits(propertyId) })
@@ -228,19 +227,10 @@ function AddLeaseModal({ propertyId, onClose, onCreated }: { propertyId: string;
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }))
 
-  // Default to the most recently created tenant — Add Lease is typically
-  // opened right after Create Tenant from an approved application, so this
-  // saves re-picking the same person from the dropdown. Still fully
-  // changeable; only sets once, when the tenant list first loads.
-  const tenantDefaultedRef = useRef(false)
-  useEffect(() => {
-    if (tenantDefaultedRef.current || tenants.length === 0 || form.tenant_id) return
-    const newest = [...tenants].sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
-    if (newest) {
-      tenantDefaultedRef.current = true
-      setForm(f => ({ ...f, tenant_id: newest.id }))
-    }
-  }, [tenants, form.tenant_id])
+  // No tenant is pre-picked. It used to default to the newest tenant, for the
+  // old Create Tenant → Add Lease trip; an applicant's lease is now set up from
+  // the application in one step (Leasing → Applications → Set up lease), and a
+  // pre-picked newest tenant here only risked a lease for the wrong person.
 
   // Prefill the asking rent (and, from it, a 1-month security deposit — the
   // standard convention) from the selected unit's advertised rent_amount —
@@ -2274,21 +2264,11 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
   const [showAddTax, setShowAddTax] = useState(false)
   const [payingTax, setPayingTax] = useState<PropertyTaxRecord | null>(null)
   const [showAddInspection, setShowAddInspection] = useState(false)
-  const [editingLease, setEditingLease] = useState<Lease | null>(null)
-  const [endingLease, setEndingLease] = useState<Lease | null>(null)
-  const [movingInLease, setMovingInLease] = useState<Lease | null>(null)
-  const [noticeLease, setNoticeLease] = useState<Lease | null>(null)
   const stageLabel = useLeaseStageLabel()
   const unitStatusLabel = useUnitStatusLabel()
   const unitStatusDetail = useUnitStatusDetail()
   // After a lease changes stage: the lease rows, occupancy flags, rent months
   // and deposits can all have changed.
-  const refreshLeaseViews = () => {
-    void qc.invalidateQueries({ queryKey: ['properties'] })
-    void qc.invalidateQueries({ queryKey: ['rent-schedule'] })
-    void qc.invalidateQueries({ queryKey: ['tenant-rent-schedule'] })
-    void qc.invalidateQueries({ queryKey: ['deposits'] })
-  }
   const navigate = useNavigate()
   const [showAddDocument, setShowAddDocument] = useState(false)
   const [showAddUnit, setShowAddUnit] = useState(false)
@@ -2300,7 +2280,6 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
   const [editingTax, setEditingTax] = useState<PropertyTaxRecord | null>(null)
   const [chargingLateFee, setChargingLateFee] = useState<RentPayment | null>(null)
   const [deletingLease, setDeletingLease] = useState<Lease | null>(null)
-  const [sendingLeaseId, setSendingLeaseId] = useState<string | null>(null)
   const [generatingScheduleId, setGeneratingScheduleId] = useState<string | null>(null)
   const qc = useQueryClient()
 
@@ -2552,23 +2531,6 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                               : l.signature_status}
                           </span>
                         )}
-                        {isDraft(l.status) && <button onClick={async () => {
-                            setSendingLeaseId(l.id)
-                            try {
-                              const result = await propertiesApi.sendLeaseForSigning(property.id, l.id)
-                              void qc.invalidateQueries({ queryKey: ['properties', property.id, 'leases'] })
-                              if (result.landlordSigningUrl) window.open(result.landlordSigningUrl, '_blank')
-                            } catch {
-                              alert('Could not send the lease for signature.')
-                            } finally {
-                              setSendingLeaseId(null)
-                            }
-                          }}
-                          disabled={sendingLeaseId === l.id}
-                          className="text-xs px-2 py-0.5 bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white rounded border border-blue-600 transition-colors"
-                          title="Send for e-signature">
-                          {sendingLeaseId === l.id ? '…' : '✍ Send for Signature'}
-                        </button>}
                         {/* Rent schedule. Amber when the lease has none: no schedule
                             means no reminders, no arrears and no dashboard entry.
                             A new lease's months are created by Record move-in
@@ -2612,61 +2574,7 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                               ? `🗓 ${t('propertiesPanel.generateSchedule', 'Generate Rent Schedule')}`
                               : `🗓 ${t('propertiesPanel.schedulePeriods', '{{n}} periods', { n: schedCount })}`}
                         </button>}
-                        <button onClick={() => void propertiesApi.downloadLeaseAgreement(property.id, l.id).catch(() => alert('Could not download the lease agreement.'))}
-                          className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors"
-                          title="Download lease agreement">📄 {t('propertiesPanel.downloadAgreement')}</button>
-                        <label className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors cursor-pointer"
-                          title="Upload a wet-signed scan of the agreement">⬆ {t('propertiesPanel.uploadSigned', 'Upload signed')}
-                          <input type="file" accept="application/pdf,image/*" className="hidden"
-                            onChange={e => { const f = e.target.files?.[0]; if (f) void propertiesApi.uploadSignedLease(property.id, l.id, f).then(() => { alert('Signed lease uploaded.'); void qc.invalidateQueries({ queryKey: ['properties', property.id] }) }).catch(() => alert('Upload failed.')) }} />
-                        </label>
-                        {l.signature_status === 'SIGNED' && (
-                          <button onClick={() => void propertiesApi.downloadSignedLease(property.id, l.id).catch(() => alert('No signed copy on file.'))}
-                            className="text-xs px-2 py-0.5 bg-green-800 hover:bg-green-700 text-green-200 rounded border border-green-700 transition-colors"
-                            title="Download the signed copy on file">✅ {t('propertiesPanel.signedCopy', 'Signed copy')}</button>
-                        )}
-                        <button onClick={() => setEditingLease(l)}
-                          className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors"
-                          title={t('leaseEdit.hint', 'Correct this lease (an unsigned lease: any term; a signed one: notes)')}>
-                          ✏️ {t('leaseEdit.button', 'Edit')}
-                        </button>
-                        {l.status === 'SIGNED' && !l.move_in_paid_at && !l.renews_lease_id && (
-                          <button onClick={() => setMovingInLease(l)}
-                            className="text-xs px-2 py-0.5 bg-blue-700 hover:bg-blue-600 text-white rounded border border-blue-600 transition-colors"
-                            title={t('leaseMoveIn.hint', 'Deposit still owed + first month: creates the rent months')}>
-                            💵 {t('leaseMoveIn.button', 'Record move-in payment')}
-                          </button>
-                        )}
-                        {(l.status === 'ACTIVE' || l.status === 'HOLDING_OVER') && (
-                          <button onClick={() => setNoticeLease(l)}
-                            className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-amber-800 text-amber-300 rounded border border-amber-800 transition-colors"
-                            title={t('leaseNotice.hint', 'The tenant has given notice to leave')}>
-                            📨 {t('leaseNotice.button', 'Record notice')}
-                          </button>
-                        )}
-                        {l.status === 'NOTICE' && (
-                          <button onClick={async () => {
-                              if (!confirm(t('leaseNotice.withdrawConfirm', 'Withdraw the notice? The tenant stays, and the cancelled rent months come back.'))) return
-                              try {
-                                const r = await propertiesApi.withdrawNotice(property.id, l.id)
-                                alert(t('leaseNotice.withdrawn', 'Notice withdrawn. {{n}} rent month(s) restored.', { n: r.restored_periods }))
-                                refreshLeaseViews()
-                              } catch (e) {
-                                alert((e as Error).message)
-                              }
-                            }}
-                            className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded border border-slate-600 transition-colors"
-                            title={t('leaseNotice.withdrawHint', 'The tenant is staying after all')}>
-                            ↩ {t('leaseNotice.withdraw', 'Withdraw notice')}
-                          </button>
-                        )}
-                        {!isDraft(l.status) && !isEnded(l.status) && (
-                          <button onClick={() => setEndingLease(l)}
-                            className="text-xs px-2 py-0.5 bg-slate-700 hover:bg-orange-800 text-orange-300 rounded border border-orange-800 transition-colors"
-                            title={t('leaseEnd.hint', 'The tenant has moved out — end the lease and keep its history')}>
-                            🚪 {t('leaseEnd.button', 'End lease')}
-                          </button>
-                        )}
+                        <LeaseStageActions lease={l} propertyId={property.id} />
                         <button onClick={() => setDeletingLease(l)}
                           className="text-slate-600 hover:text-red-400 transition-colors text-sm leading-none"
                           title={t('leaseEdit.deleteHint', 'Delete a lease created by mistake (not possible once it has payments or a signed agreement)')}>&#x1F5D1;</button>
@@ -2678,13 +2586,7 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
                       <span>{fmtDate(l.start_date)} → {l.end_date ? fmtDate(l.end_date) : t('propertiesPanel.ongoing')}</span>
                     </div>
                     <p className="text-xs text-slate-500 mt-1">
-                      {isDraft(l.status) && t('leaseStage.nextDraft', 'Next: send it for signature, or upload the wet-signed scan.')}
-                      {l.status === 'SIGNED' && (l.move_in_paid_at || l.renews_lease_id
-                        ? t('leaseStage.nextSignedPaid', 'Rent set up. Becomes Active on {{date}}.', { date: fmtDate(l.start_date) })
-                        : t('leaseStage.nextSigned', 'Next: record the move-in payment (deposit + first month). That creates the rent months.'))}
-                      {l.status === 'NOTICE' && t('leaseStage.notice', 'Leaving {{date}} (notice received {{received}}). Record the move-out with End lease on the day.',
-                        { date: l.vacate_date ? fmtDate(l.vacate_date) : '—', received: l.notice_received_on ? fmtDate(l.notice_received_on) : '—' })}
-                      {l.status === 'HOLDING_OVER' && t('leaseStage.holdingOver', 'Past its end date: holding over month to month until notice, a renewal or End lease.')}
+                      <LeaseNextStep lease={l} />
                     </p>
                     {(l.email || l.phone) && (
                       <p className="text-xs text-slate-500 mt-1">{l.email ?? ''} {l.phone ? `· ${l.phone}` : ''}</p>
@@ -3340,25 +3242,6 @@ function PropertyDetail({ property, onDeleted }: { property: Property; onDeleted
         onUpdated={() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'tax'] })} />}
       {showAddInspection && <AddInspectionModal propertyId={property.id} onClose={() => setShowAddInspection(false)}
         onCreated={() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'inspections'] })} />}
-      {editingLease && <EditLeaseModal propertyId={property.id} lease={editingLease} onClose={() => setEditingLease(null)}
-        onSaved={() => {
-          void qc.invalidateQueries({ queryKey: ['properties', property.id, 'leases'] })
-          void qc.invalidateQueries({ queryKey: ['properties', property.id, 'lease-schedule-counts'] })
-          void qc.invalidateQueries({ queryKey: ['rent-schedule'] })
-          void qc.invalidateQueries({ queryKey: ['tenant-rent-schedule'] })
-        }} />}
-      {movingInLease && <MoveInModal propertyId={property.id} lease={movingInLease} onClose={() => setMovingInLease(null)}
-        onDone={refreshLeaseViews} />}
-      {noticeLease && <NoticeModal propertyId={property.id} lease={noticeLease} onClose={() => setNoticeLease(null)}
-        onDone={refreshLeaseViews} />}
-      {endingLease && <EndLeaseModal propertyId={property.id} lease={endingLease} onClose={() => setEndingLease(null)}
-        onEnded={() => {
-          // Occupancy flags change on the unit and the property, and later
-          // rent periods become WAIVED — refresh everything that shows them.
-          void qc.invalidateQueries({ queryKey: ['properties'] })
-          void qc.invalidateQueries({ queryKey: ['rent-schedule'] })
-          void qc.invalidateQueries({ queryKey: ['tenant-rent-schedule'] })
-        }} />}
       {showAddDocument  && <AddDocumentModal propertyId={property.id} leases={leases} onClose={() => setShowAddDocument(false)}
         onCreated={() => void qc.invalidateQueries({ queryKey: ['properties', property.id, 'documents'] })} />}
       {managingListingUnit && (

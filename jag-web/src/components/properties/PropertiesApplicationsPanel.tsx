@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
+import { localISODate } from '../../lib/prefs'
 import { tenancyApi } from '../../api/tenancy'
 import AuthedImg from '../AuthedImg'
 
@@ -129,6 +131,148 @@ function CreateTenantModal({
   )
 }
 
+// ── Set up lease (one step) ───────────────────────────────────────────────────
+// Approve (if still undecided) → tenant (made or safely reused) → enquiry
+// CONVERTED → DRAFT lease pre-filled from the unit, optionally declining the
+// other applicants. Safe to press twice: the server returns the same draft.
+
+function addMonthsISO(iso: string, months: number, dayOffset = 0): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  const dt = new Date(y, m - 1 + months, d + dayOffset)
+  return localISODate(dt)
+}
+
+function SetUpLeaseModal({
+  applicationId, fullName, phone, undecided, unitRent, onClose, onDone,
+}: {
+  applicationId: string
+  fullName: string
+  phone: string | null
+  undecided: boolean
+  unitRent: number | null
+  onClose: () => void
+  onDone: (leaseId: string) => void
+}) {
+  const { t } = useTranslation()
+  const spaceIdx = fullName.indexOf(' ')
+  const now = new Date()
+  const firstNext = localISODate(new Date(now.getFullYear(), now.getMonth() + 1, 1))
+  const [firstName, setFirstName] = useState(spaceIdx > 0 ? fullName.slice(0, spaceIdx) : fullName)
+  const [lastName, setLastName] = useState(spaceIdx > 0 ? fullName.slice(spaceIdx + 1) : '')
+  const [rent, setRent] = useState(unitRent ? String(unitRent) : '')
+  const [deposit, setDeposit] = useState<string | null>(null)   // null = follows the rent (one month)
+  const [start, setStart] = useState(firstNext)
+  const [end, setEnd] = useState(addMonthsISO(firstNext, 12, -1))
+  const [endTouched, setEndTouched] = useState(false)
+  const [notifyApplicant, setNotifyApplicant] = useState(true)
+  const [declineOthers, setDeclineOthers] = useState(false)
+  const [notifyDeclined, setNotifyDeclined] = useState(true)
+
+  const { data: others = [] } = useQuery({
+    queryKey: ['application-others', applicationId],
+    queryFn: () => tenancyApi.getOtherApplicants(applicationId),
+  })
+
+  const rentNum = parseFloat(rent)
+  const depositNum = deposit === null ? rentNum : parseFloat(deposit)
+  const valid = firstName.trim() && rentNum > 0 && depositNum >= 0 && start && (!end || end > start)
+
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: () => tenancyApi.setUpLeaseFromApplication(applicationId, {
+      first_name: firstName.trim() || undefined,
+      last_name: lastName.trim(),
+      monthly_rent: rentNum,
+      security_deposit: depositNum,
+      start_date: start,
+      end_date: end || null,
+      notify_applicant: notifyApplicant,
+      decline_others: declineOthers,
+      notify_declined: notifyDeclined,
+    }),
+    onSuccess: r => onDone(String(r.lease.id)),
+  })
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-md p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <h3 className="text-base font-semibold text-white mb-1">
+          {undecided ? t('tenancy.approveSetUpLease', 'Approve & set up lease') : t('tenancy.setUpLease', 'Set up lease')}
+        </h3>
+        <p className="text-xs text-slate-400 mb-4">
+          {t('tenancy.setUpLeaseHint', 'Creates the tenant record (or uses the existing one for this person), copies their documents, and opens a draft lease for this unit. Nothing is sent for signing yet.')}
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">{t('tenants.firstName')}</label>
+            <input value={firstName} onChange={e => setFirstName(e.target.value)} className={cls} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">{t('tenants.lastName')}</label>
+            <input value={lastName} onChange={e => setLastName(e.target.value)} className={cls} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">{t('tenancy.monthlyRentTtd', 'Monthly rent (TTD)')}</label>
+            <input type="number" min="0" step="0.01" value={rent} onChange={e => setRent(e.target.value)} className={cls} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">{t('tenancy.depositTtd', 'Deposit (TTD)')}</label>
+            <input type="number" min="0" step="0.01" value={deposit ?? rent} onChange={e => setDeposit(e.target.value)} className={cls} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">{t('tenancy.leaseStart', 'Start date')}</label>
+            <input type="date" value={start} className={cls}
+              onChange={e => { setStart(e.target.value); if (!endTouched && e.target.value) setEnd(addMonthsISO(e.target.value, 12, -1)) }} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">{t('tenancy.leaseEndOptional', 'End date (blank = month to month)')}</label>
+            <input type="date" value={end} className={cls} onChange={e => { setEnd(e.target.value); setEndTouched(true) }} />
+          </div>
+        </div>
+        {!unitRent && (
+          <p className="text-xs text-amber-400 mt-2">{t('tenancy.noUnitRent', 'This unit has no asking rent on file. Enter the rent for this lease.')}</p>
+        )}
+
+        {undecided && (
+          <label className="flex items-start gap-2 mt-4 text-sm text-slate-300">
+            <input type="checkbox" className="mt-0.5" checked={notifyApplicant} onChange={e => setNotifyApplicant(e.target.checked)} />
+            <span>
+              {t('tenancy.notifyApplicant', 'Send WhatsApp to applicant')}
+              {phone ? <span className="text-slate-500"> ({phone})</span> : null}
+            </span>
+          </label>
+        )}
+
+        {others.length > 0 && (
+          <div className="mt-4 rounded border border-slate-700 p-3">
+            <p className="text-xs text-slate-400 mb-1">
+              {t('tenancy.otherApplicants', 'Other applicants still waiting for this unit:')} {others.map(o => o.full_name).join(', ')}
+            </p>
+            <label className="flex items-start gap-2 text-sm text-slate-300">
+              <input type="checkbox" className="mt-0.5" checked={declineOthers} onChange={e => setDeclineOthers(e.target.checked)} />
+              <span>{t('tenancy.declineOthers', 'Decline them (unit let to another applicant)')}</span>
+            </label>
+            {declineOthers && (
+              <label className="flex items-start gap-2 mt-1 ml-5 text-sm text-slate-300">
+                <input type="checkbox" className="mt-0.5" checked={notifyDeclined} onChange={e => setNotifyDeclined(e.target.checked)} />
+                <span>{t('tenancy.notifyDeclined', 'Send them the decline WhatsApp')}</span>
+              </label>
+            )}
+          </div>
+        )}
+
+        {error && <p className="text-red-400 text-xs mt-3">{error instanceof Error ? error.message : 'Failed.'}</p>}
+        <div className="flex gap-2 mt-5 justify-end">
+          <button onClick={onClose} className="px-4 py-2 text-sm text-slate-400 hover:text-white">{t('common.cancel')}</button>
+          <button onClick={() => mutate()} disabled={isPending || !valid}
+            className="px-4 py-2 text-sm bg-green-700 hover:bg-green-600 disabled:opacity-50 text-white rounded">
+            {isPending ? t('common.saving') : t('tenancy.createDraftLease', 'Create draft lease')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── ID verification thumbnails ──────────────────────────────────────────────
 // No OCR — Robert just eyeballs the typed ID number against the uploaded
 // photo(s). Shown inline (not a download link) so that comparison doesn't
@@ -162,6 +306,9 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
   const qc = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
   const [selected, setSelected] = useState<string | null>(focusId ?? null)
+  const [, setSearchParams] = useSearchParams()
+  const goTab = (tab: string, focus: string) => setSearchParams({ tab, focus }, { replace: true })
+  const [showSetUp, setShowSetUp] = useState(false)
 
   // Deep-link from a notification click (?tab=applications&focus=<id>).
   useEffect(() => { if (focusId) setSelected(focusId) }, [focusId])
@@ -198,6 +345,15 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
       tenancyApi.decideApplication(selected!, decision, reason, notifyApplicant),
     onSuccess: () => {
       setDecisionModal(null)
+      void qc.invalidateQueries({ queryKey: ['enquiries'] })
+      void qc.invalidateQueries({ queryKey: ['applications'] })
+      void qc.invalidateQueries({ queryKey: ['application', selected] })
+    },
+  })
+
+  const reopenMut = useMutation({
+    mutationFn: () => tenancyApi.reopenApplication(selected!),
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['enquiries'] })
       void qc.invalidateQueries({ queryKey: ['applications'] })
       void qc.invalidateQueries({ queryKey: ['application', selected] })
@@ -258,7 +414,10 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
                 {String(a['status'])}
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">Unit {String(a['unit_number'] ?? '—')}</p>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Unit {String(a['unit_number'] ?? '—')}
+              {a['lease_status'] ? <span className="text-emerald-400"> · {t('tenancy.leaseWord', 'lease')} {String(a['lease_status']).toLowerCase()}</span> : null}
+            </p>
           </div>
         ))}
       </div>
@@ -321,16 +480,52 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
                 <p className="text-sm text-red-400">{t('tenancy.rejectedReason', 'Reason')}: {String(detail['rejection_reason'])}</p>
               )}
 
-              {/* Create Tenant — only for APPROVED */}
-              {selectedStatus === 'APPROVED' && (
-                <div className="pt-2 border-t border-slate-700">
-                  <button
-                    onClick={() => setShowCreateTenant(true)}
-                    className="px-4 py-2 text-sm bg-blue-700 hover:bg-blue-600 text-white rounded"
-                  >
-                    {t('tenancy.createTenantBtn', 'Create Tenant Record →')}
+              {/* From enquiry → this application (cross-link, leasing-flow audit §4 item 7) */}
+              {Boolean(detail['enquiry_id']) && (
+                <p className="text-xs text-slate-400">
+                  {t('tenancy.fromEnquiry', 'From enquiry')}{detail['enquiry_stage'] ? ` (${String(detail['enquiry_stage'])})` : ''} ·{' '}
+                  <button onClick={() => goTab('enquiries', String(detail['enquiry_id']))} className="text-blue-400 hover:text-blue-300">
+                    {t('tenancy.openConversation', 'Open conversation')}
                   </button>
-                  <p className="text-xs text-slate-500 mt-1">{t('tenancy.createTenantNote', 'Creates a tenant and copies all uploaded documents to their vault.')}</p>
+                </p>
+              )}
+
+              {/* The next step: a draft lease, in one go (leasing-flow audit §4 item 1) */}
+              {detail['lease_id'] ? (
+                <div className="pt-2 border-t border-slate-700">
+                  <p className="text-sm text-slate-300">
+                    {t('tenancy.leaseSetUp', 'Lease set up')}: <span className="text-slate-100">{String(detail['lease_status'] ?? '')}</span>
+                  </p>
+                  <button onClick={() => goTab('leases', String(detail['lease_id']))}
+                    className="mt-2 px-4 py-2 text-sm bg-blue-700 hover:bg-blue-600 text-white rounded">
+                    {t('tenancy.openLease', 'Open lease →')}
+                  </button>
+                </div>
+              ) : (selectedStatus === 'PENDING' || selectedStatus === 'UNDER_REVIEW' || selectedStatus === 'APPROVED') && (
+                <div className="pt-2 border-t border-slate-700">
+                  <button onClick={() => setShowSetUp(true)}
+                    className="px-4 py-2 text-sm bg-green-700 hover:bg-green-600 text-white rounded">
+                    {selectedStatus === 'APPROVED'
+                      ? t('tenancy.setUpLeaseBtn', 'Set up lease →')
+                      : t('tenancy.approveSetUpLeaseBtn', 'Approve & set up lease →')}
+                  </button>
+                  <p className="text-xs text-slate-500 mt-1">{t('tenancy.setUpLeaseNote', 'Creates the tenant, copies their documents and opens a draft lease for this unit.')}</p>
+                  {selectedStatus === 'APPROVED' && (
+                    <button onClick={() => setShowCreateTenant(true)} className="mt-2 text-xs text-slate-400 hover:text-slate-200">
+                      {detail['tenant_id'] ? t('tenancy.tenantRecordExists', 'Tenant record created') : t('tenancy.createTenantOnly', 'Create the tenant record only')}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Change a decision: decisions are made once, Reopen puts it back to review */}
+              {!detail['lease_id'] && (selectedStatus === 'APPROVED' || selectedStatus === 'REJECTED' || selectedStatus === 'WITHDRAWN') && (
+                <div>
+                  <button onClick={() => reopenMut.mutate()} disabled={reopenMut.isPending}
+                    className="text-xs text-slate-400 hover:text-slate-200 disabled:opacity-50">
+                    {t('tenancy.reopenApplication', 'Reopen for review')}
+                  </button>
+                  {reopenMut.isError && <p className="text-xs text-red-400 mt-1">{(reopenMut.error as Error).message}</p>}
                 </div>
               )}
 
@@ -461,6 +656,27 @@ export default function PropertiesApplicationsPanel({ focusId }: { focusId?: str
             </div>
           </div>
         </div>
+      )}
+
+      {/* Set up lease modal */}
+      {showSetUp && selected && detail && (
+        <SetUpLeaseModal
+          applicationId={selected}
+          fullName={selectedName}
+          phone={detail['phone'] ? String(detail['phone']) : null}
+          undecided={selectedStatus === 'PENDING' || selectedStatus === 'UNDER_REVIEW'}
+          unitRent={detail['unit_rent_amount'] != null ? parseFloat(String(detail['unit_rent_amount'])) : null}
+          onClose={() => setShowSetUp(false)}
+          onDone={(leaseId) => {
+            setShowSetUp(false)
+            void qc.invalidateQueries({ queryKey: ['applications'] })
+            void qc.invalidateQueries({ queryKey: ['application', selected] })
+            void qc.invalidateQueries({ queryKey: ['properties', 'tenants'] })
+            void qc.invalidateQueries({ queryKey: ['properties', 'leases-flat'] })
+            void qc.invalidateQueries({ queryKey: ['enquiries'] })
+            goTab('leases', leaseId)
+          }}
+        />
       )}
 
       {/* Create tenant modal */}
