@@ -114,7 +114,7 @@ export default function LeasesPanel({ focusId }: { focusId?: string | null } = {
 
         <div className="ml-auto flex items-center gap-2 text-xs">
           <span className="px-2 py-1 rounded border bg-slate-700 text-slate-300 border-slate-600">
-            {t('tenancy.leases.countTotal', '{{n}} leases', { n: leases.length })}
+            {t('tenancy.leases.countTotal', { count: leases.length, defaultValue: '{{count}} leases' })}
           </span>
           <span className="px-2 py-1 rounded border bg-green-900/40 text-green-300 border-green-700">
             {t('tenancy.leases.countActive', '{{n}} active', { n: active })}

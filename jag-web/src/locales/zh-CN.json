@@ -2916,7 +2916,7 @@
     "leases": {
       "allProperties": "全部房产",
       "allStatuses": "全部状态",
-      "countTotal": "{{n}} 份租约",
+      "countTotal_other": "{{count}} 份租约",
       "countActive": "{{n}} 份有效",
       "countExpiring": "{{n}} 份将在 60 天内到期",
       "editHint": "只读概览。如需新建或编辑租约，请在「资产组合 → 房产列表 → 租约」中打开对应房产。",
@@ -3021,7 +3021,7 @@
     "active": "活跃",
     "inactive": "停用",
     "enterUnitId": "输入单元编号以加载交接记录…",
-    "enterUnitIdPrompt": "请在上方输入单元编号以查看交接清单。",
+    "enterUnitIdPrompt": "请在上方选择房产和单元以查看交接清单。",
     "newChecklist": "新交接清单",
     "noChecklists": "该单元暂无交接清单。",
     "type": "类型",

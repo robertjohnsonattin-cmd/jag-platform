@@ -2918,7 +2918,8 @@
     "leases": {
       "allProperties": "All properties",
       "allStatuses": "All statuses",
-      "countTotal": "{{n}} leases",
+      "countTotal_one": "{{count}} lease",
+      "countTotal_other": "{{count}} leases",
       "countActive": "{{n}} active",
       "countExpiring": "{{n}} expiring within 60 days",
       "editHint": "Read-only overview. To create or edit a lease, open its property under Portfolio → Properties → Leases.",
@@ -3023,7 +3024,7 @@
     "active": "Active",
     "inactive": "Inactive",
     "enterUnitId": "Enter Unit ID to load checklists...",
-    "enterUnitIdPrompt": "Enter a Unit ID above to view handover checklists.",
+    "enterUnitIdPrompt": "Select a property and unit above to view handover checklists.",
     "newChecklist": "New Checklist",
     "noChecklists": "No checklists for this unit yet.",
     "type": "Type",
