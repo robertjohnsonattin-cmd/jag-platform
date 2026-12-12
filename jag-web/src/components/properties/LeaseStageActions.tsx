@@ -33,22 +33,10 @@ export function LeaseStageActions({ lease: l, propertyId }: { lease: Lease; prop
     <>
       {isDraft(l.status) && (
         <button
-          onClick={async () => {
-            setSending(true)
-            try {
-              const result = await propertiesApi.sendLeaseForSigning(propertyId, l.id)
-              refresh()
-              if (result.landlordSigningUrl) window.open(result.landlordSigningUrl, '_blank')
-            } catch {
-              alert('Could not send the lease for signature.')
-            } finally {
-              setSending(false)
-            }
-          }}
-          disabled={sending}
-          className={`${btn} bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white border-blue-600`}
+          onClick={() => setSending(true)}
+          className={`${btn} bg-blue-700 hover:bg-blue-600 text-white border-blue-600`}
           title="Send for e-signature">
-          {sending ? '…' : '✍ Send for Signature'}
+          ✍ {t('leaseSign.button', 'Send for Signature')}
         </button>
       )}
       <button onClick={() => void propertiesApi.downloadLeaseAgreement(propertyId, l.id).catch(() => alert('Could not download the lease agreement.'))}
@@ -110,11 +98,71 @@ export function LeaseStageActions({ lease: l, propertyId }: { lease: Lease; prop
         </button>
       )}
 
+      {sending && <SendForSigningModal propertyId={propertyId} lease={l} onClose={() => setSending(false)} onSent={refresh} />}
       {editing && <EditLeaseModal propertyId={propertyId} lease={l} onClose={() => setEditing(false)} onSaved={refresh} />}
       {movingIn && <MoveInModal propertyId={propertyId} lease={l} onClose={() => setMovingIn(false)} onDone={refresh} />}
       {notice && <NoticeModal propertyId={propertyId} lease={l} onClose={() => setNotice(false)} onDone={refresh} />}
       {ending && <EndLeaseModal propertyId={propertyId} lease={l} onClose={() => setEnding(false)} onEnded={refresh} />}
     </>
+  )
+}
+
+/**
+ * Confirms sending a draft lease for e-signature. The tenant gets the signing
+ * link by WhatsApp and, unless "already paid" is ticked, the move-in payment
+ * request (deposit + first month) straight after. Tick it when the tenant paid
+ * before signing (found 2026-12-12: a tenant who had paid got the request).
+ */
+function SendForSigningModal({ propertyId, lease: l, onClose, onSent }: {
+  propertyId: string; lease: Lease; onClose: () => void; onSent: () => void
+}) {
+  const { t } = useTranslation()
+  const [alreadyPaid, setAlreadyPaid] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const name = l.is_company ? (l.company_name ?? '') : `${l.first_name ?? ''} ${l.last_name ?? ''}`.trim()
+
+  const send = async () => {
+    setBusy(true); setError(null)
+    try {
+      const result = await propertiesApi.sendLeaseForSigning(propertyId, l.id, { skip_payment_request: alreadyPaid })
+      onSent()
+      onClose()
+      if (result.landlordSigningUrl) window.open(result.landlordSigningUrl, '_blank')
+    } catch (e) {
+      setError((e as Error).message || t('leaseSign.failed', 'Could not send the lease for signature.'))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
+      <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-md p-6 shadow-2xl">
+        <h2 className="text-lg font-semibold mb-1 text-white">{t('leaseSign.title', 'Send for e-signature')}</h2>
+        <p className="text-sm text-slate-300 mb-4">
+          {t('leaseSign.explain', '{{name}} gets the signing link by WhatsApp. You sign as landlord.', { name: name || t('leaseSign.theTenant', 'The tenant') })}
+        </p>
+        <label className="flex items-start gap-2 text-sm text-slate-200 cursor-pointer">
+          <input type="checkbox" className="mt-1" checked={alreadyPaid} onChange={e => setAlreadyPaid(e.target.checked)} />
+          <span>
+            {t('leaseSign.alreadyPaid', 'Deposit and first month already paid')}
+            <span className="block text-xs text-slate-400">
+              {alreadyPaid
+                ? t('leaseSign.alreadyPaidOn', "No payment request is sent. Record the payment with Record move-in payment once it's signed.")
+                : t('leaseSign.alreadyPaidOff', 'A WhatsApp asking for the deposit and first month is sent with the signing link.')}
+            </span>
+          </span>
+        </label>
+        {error && <p className="text-sm text-red-400 mt-3">{error}</p>}
+        <div className="flex justify-end gap-2 mt-5">
+          <button onClick={onClose} disabled={busy} className="px-4 py-2 text-slate-400 hover:text-white text-sm transition-colors">{t('common.cancel', 'Cancel')}</button>
+          <button onClick={() => void send()} disabled={busy}
+            className="px-4 py-2 bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white text-sm rounded-lg">
+            {busy ? t('leaseSign.sending', 'Sending…') : t('leaseSign.send', 'Send')}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 

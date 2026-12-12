@@ -48,9 +48,9 @@ export const propertiesApi = {
   downloadSignedLease: (propertyId: string, leaseId: string) =>
     api.download(`/properties/${propertyId}/leases/${leaseId}/signed-pdf`, `lease-signed-${leaseId}.pdf`),
 
-  sendLeaseForSigning: (propertyId: string, leaseId: string) =>
+  sendLeaseForSigning: (propertyId: string, leaseId: string, opts: { skip_payment_request?: boolean } = {}) =>
     api.post<{ submissionId: string; landlordSigningUrl?: string; tenantSigningUrl?: string }>(
-      `/properties/${propertyId}/leases/${leaseId}/send-for-signing`, {}
+      `/properties/${propertyId}/leases/${leaseId}/send-for-signing`, opts
     ),
 
   getRentPayments: (propertyId: string, params?: { page?: number; limit?: number }) =>

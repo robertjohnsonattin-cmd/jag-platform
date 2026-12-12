@@ -752,6 +752,12 @@ propertiesRouter.post('/:propertyId/leases/:leaseId/send-for-signing', async (re
     const paramParsed = z.object({ propertyId: z.string().uuid(), leaseId: z.string().uuid() }).safeParse(req.params);
     if (!paramParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Invalid path parameters.'); return; }
     const { propertyId, leaseId } = paramParsed.data;
+    // skip_payment_request: the deposit and first month are already paid (the
+    // tenant moved in before signing), so don't WhatsApp the move-in payment
+    // request. Found 2026-12-12: it went to a tenant who had already paid.
+    const bodyParsed = z.object({ skip_payment_request: z.boolean().optional() }).strict().safeParse(req.body ?? {});
+    if (!bodyParsed.success) { err(res, 422, 'VALIDATION_ERROR', 'Request body validation failed.'); return; }
+    const skipPaymentRequest = bodyParsed.data.skip_payment_request === true;
 
     const client = await propertiesPool.connect();
     try {
@@ -844,7 +850,7 @@ propertiesRouter.post('/:propertyId/leases/:leaseId/send-for-signing', async (re
         const deposit = parseFloat(String(row.security_deposit ?? 0));
         const firstRent = calculateFirstPeriodRent(row.start_date, row.end_date, parseFloat(String(row.monthly_rent ?? 0)));
         const totalDue = Math.round((deposit + firstRent.amountDue) * 100) / 100;
-        if (deposit > 0 || firstRent.amountDue > 0) {
+        if (!skipPaymentRequest && (deposit > 0 || firstRent.amountDue > 0)) {
           const pay = getPaymentDetails();
           sendTemplate({
             to: row.tenant_phone,
@@ -867,7 +873,7 @@ propertiesRouter.post('/:propertyId/leases/:leaseId/send-for-signing', async (re
         }
       }
 
-      logger.info({ entity: 'PROPERTIES', action: 'LEASE_SENT_FOR_SIGNING', user_id: req.rlsCtx.userId, record_id: leaseId, submission_id: submissionId });
+      logger.info({ entity: 'PROPERTIES', action: 'LEASE_SENT_FOR_SIGNING', user_id: req.rlsCtx.userId, record_id: leaseId, submission_id: submissionId, payment_request_skipped: skipPaymentRequest });
 
       ok(res, { submissionId, landlordSigningUrl: embedUrls['LANDLORD'], tenantSigningUrl: embedUrls['TENANT'] }, 200);
     } finally { client.release(); }
