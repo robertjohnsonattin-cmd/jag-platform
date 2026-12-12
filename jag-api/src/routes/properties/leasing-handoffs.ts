@@ -183,12 +183,22 @@ export async function setUpLeaseFromApplicationTx(
   const t = await createTenantFromApplicationTx(c, ownerId, appId, names);
   const tenantId = String(t.tenant.id);
 
-  const { rows: [existing] } = await c.query(
+  // A running lease for this tenant on this unit that predates migration 068
+  // (no application_id) is this application's lease too: link it rather than
+  // open a duplicate draft (found live 2026-12-12 on an already-let unit).
+  const { rows: [found] } = await c.query(
     `SELECT * FROM prop_lease_agreements
-      WHERE application_id = $1 AND status NOT IN ('EXPIRED','TERMINATED')
-      ORDER BY created_at DESC LIMIT 1`,
-    [appId],
+      WHERE status NOT IN ('EXPIRED','TERMINATED')
+        AND (application_id = $1 OR (application_id IS NULL AND tenant_id = $2 AND unit_id = $3))
+      ORDER BY (application_id IS NOT NULL) DESC, created_at DESC LIMIT 1`,
+    [appId, tenantId, app.unit_id],
   );
+  let existing = found;
+  if (found && !found.application_id) {
+    const { rows: [linked] } = await c.query(
+      `UPDATE prop_lease_agreements SET application_id = $2 WHERE id = $1 RETURNING *`, [found.id, appId]);
+    existing = linked;
+  }
   if (existing) {
     const { rows: [fresh] } = await c.query(`SELECT * FROM prop_applications WHERE id = $1`, [appId]);
     return { application: fresh, tenant: t.tenant, tenant_reused: t.reused, lease: existing, lease_created: false, approved_now: approvedNow };
@@ -276,7 +286,10 @@ export async function reopenApplicationTx(c: PoolClient, appId: string): Promise
   const app = await lockApplication(c, appId);
   if (UNDECIDED.includes(String(app.status))) return app;
   const { rows: [lease] } = await c.query(
-    `SELECT id FROM prop_lease_agreements WHERE application_id = $1 AND status NOT IN ('EXPIRED','TERMINATED') LIMIT 1`, [appId]);
+    `SELECT id FROM prop_lease_agreements
+      WHERE status NOT IN ('EXPIRED','TERMINATED')
+        AND (application_id = $1 OR (application_id IS NULL AND tenant_id = $2 AND unit_id = $3))
+      LIMIT 1`, [appId, app.tenant_id ?? null, app.unit_id]);
   if (lease) throw new HandoffError(409, 'HAS_LEASE', 'A lease has been set up from this application. Delete or end that lease first.');
   const { rows: [a] } = await c.query(
     `UPDATE prop_applications SET status = 'UNDER_REVIEW', decision_at = NULL, decided_by = NULL, rejection_reason = NULL

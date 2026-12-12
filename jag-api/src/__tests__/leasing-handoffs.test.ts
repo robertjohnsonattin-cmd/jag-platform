@@ -193,6 +193,29 @@ describe_('leasing hand-offs — jag_properties (STD-03)', () => {
       .rejects.toMatchObject({ status: 409, code: 'UNIT_TAKEN' });
   });
 
+  it("uses the applicant's own lease on the unit from before 068 instead of opening a duplicate", async () => {
+    // Found live 2026-12-12: an applicant already let the unit under a lease with no application_id.
+    const old = await tx(c => createLeaseTx(c, OWNER, PROP, {
+      tenant_id: T(1), unit_id: U(9), lease_type: 'RESIDENTIAL', start_date: addDays(-30), end_date: null,
+      monthly_rent: 3500, security_deposit: 3500, payment_due_day: 1, currency: 'TTD',
+      late_fee_type: 'NONE', late_fee_value: 0, late_fee_grace_days: 0,
+    }));
+    await application(12, 9, 'Keisha Existing', '18685550909', 'APPROVED', null);
+    await tx(c => c.query(`UPDATE prop_applications SET tenant_id = $2 WHERE id = $1`, [A(12), T(1)]));
+
+    // The list and detail already show that lease before anything is clicked.
+    const list = await request(app).get('/applications');
+    expect(list.body.data.find((a: { id: string }) => a.id === A(12))?.lease_status).toBe('DRAFT');
+    const detail = await request(app).get(`/applications/${A(12)}`);
+    expect(detail.body.data.lease_id).toBe(old.id);
+
+    const r = await tx(c => setUpLeaseFromApplicationTx(c, OWNER, A(12)));
+    expect(r.lease_created).toBe(false);
+    expect(r.lease).toMatchObject({ id: old.id, application_id: A(12) });             // linked, not copied
+    expect(await count(`SELECT count(*) AS n FROM prop_lease_agreements WHERE unit_id = $1`, [U(9)])).toBe(1);
+    await expect(tx(c => reopenApplicationTx(c, A(12)))).rejects.toMatchObject({ code: 'HAS_LEASE' });
+  });
+
   it('declines the other undecided applicants for the unit, and only them', async () => {
     await enquiry(6, 6, '18685550606');
     await enquiry(7, 6, '18685550607');

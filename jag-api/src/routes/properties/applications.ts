@@ -169,8 +169,10 @@ applicationsRouter.get('/', async (req: Request, res: Response, next: NextFuncti
       const { rows: r } = await client.query(
         `SELECT a.*, u.unit_number, u.property_id, p.name AS property_name,
                 (SELECT la.status FROM prop_lease_agreements la
-                  WHERE la.application_id = a.id AND la.status NOT IN ('EXPIRED','TERMINATED')
-                  ORDER BY la.created_at DESC LIMIT 1) AS lease_status
+                  WHERE la.status NOT IN ('EXPIRED','TERMINATED')
+                    AND (la.application_id = a.id
+                         OR (la.application_id IS NULL AND la.tenant_id = a.tenant_id AND la.unit_id = a.unit_id))
+                  ORDER BY (la.application_id IS NOT NULL) DESC, la.created_at DESC LIMIT 1) AS lease_status
          FROM prop_applications a
          JOIN prop_units u ON u.id = a.unit_id
          LEFT JOIN prop_properties p ON p.id = u.property_id
@@ -219,7 +221,11 @@ applicationsRouter.get('/:id', async (req: Request, res: Response, next: NextFun
          LEFT JOIN prop_enquiries e ON e.id = a.enquiry_id
          LEFT JOIN LATERAL (
            SELECT id, status FROM prop_lease_agreements
-            WHERE application_id = a.id ORDER BY (status NOT IN ('EXPIRED','TERMINATED')) DESC, created_at DESC LIMIT 1
+            WHERE application_id = a.id
+               -- a running lease for this tenant and unit from before migration 068
+               OR (application_id IS NULL AND tenant_id = a.tenant_id AND unit_id = a.unit_id
+                   AND status NOT IN ('EXPIRED','TERMINATED'))
+            ORDER BY (status NOT IN ('EXPIRED','TERMINATED')) DESC, (application_id IS NOT NULL) DESC, created_at DESC LIMIT 1
          ) la ON true
          WHERE a.id = $1 AND a.owner_id = $2`,
         [id, ownerId],
