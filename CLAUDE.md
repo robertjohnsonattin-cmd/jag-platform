@@ -23,7 +23,7 @@ context small. Splitting happened 2026-07-27; nothing was deleted, only moved.
 | Build any React component | `docs/rules/frontend.md` (theme tokens, `lib/modules.ts` registry, `localISODate`, phone patterns) |
 | Rethink UX / ease of data entry, or wonder why the shell looks the way it does | `docs/ux-review-2026-10.md` |
 | Change anything in the leasing / tenancy flow, or ask what is known broken in it | `docs/leasing-audit-2026-11.md` (findings 2026-11-24; the §2 bugs were fixed 2026-11-25, the rest is still open) |
-| How the six Leasing tabs hand over (enquiry → viewing → application → lease → handover → renewal), and the plan to join them up | `docs/leasing-flow-audit-2026-12.md` (2026-12-11; **Phase 1 built, not deployed** — §4a) |
+| How the six Leasing tabs hand over (enquiry → viewing → application → lease → handover → renewal), and the plan to join them up | `docs/leasing-flow-audit-2026-12.md` (2026-12-11; **Phase 1 deployed 2026-12-12** — §4a) |
 | Restructure how ownership, intake, deadlines or inventory capture work, or build a Planner/goals module | `docs/restructure-proposal-2026-12.md` (proposal; Robert's first answers 2026-12-10 in §5a — Planner first, tied to Google Calendar). **Planner v1 built 2026-12-10 (not deployed)** — `docs/route-map.md` → "Planner" |
 | Write a new API route | `docs/rules/api-conventions.md` |
 | Touch GPS / trackers / VMS | `docs/rules/vehicles-gps.md` |
@@ -292,7 +292,7 @@ Only genuinely-open work lives here. Everything completed is in **`docs/CHANGELO
   - **One unit status (§4.3, Phase B): built and tested 2026-11-26, committed with Phase A, DEPLOYED 2026-12-10.** No migration of its own. It removes the automatic listing when a move-out checklist is completed.
   - **Found 2026-11-26:** handover `completed_at` was never set, so the welcome pack never sent; **fixed 2026-12-09** (Mark complete button, DEPLOYED 2026-12-10). The WhatsApp webhook now rejects unsigned requests (403), **DEPLOYED 2026-12-10**. Detail: `docs/CHANGELOG.md`.
   - **Still open:** renewal offers (§3.11), the rent ledger (§4.2), and the rest of §3–§6.
-  - **Leasing hand-offs Phase 1 — BUILT 2026-12-11, NOT deployed** (branch `feat/leasing-handoffs`; jag_properties migration **068** first). One-step Approve & set up lease, actionable Leases tab, ENTRY checklist on signing, Handover "Coming up", renewals 90 days out, stale enquiries closed at 30 days (**first run closes 23**). Phase 2 (Leasing board, prospect file) not started. **On hold (Robert):** the 23 tenants without leases. Detail: `docs/leasing-flow-audit-2026-12.md` §4a.
+  - **Leasing hand-offs Phase 1 — DEPLOYED 2026-12-12 ~01:55 UTC (merge `2fb1cca`; Robert: "Merge it into main and deploy").** Migration jag_properties **068** applied first (dry run rolled back, then one transaction, registered). Backups + image `jag-api-rollback:2026-12-11-pre-leasing` in `/opt/jag/backups/predeploy-2026-12-11-leasing/`. **Not checked:** a signed-in click-through of the new screens. One-step Approve & set up lease, actionable Leases tab, ENTRY checklist on signing, Handover "Coming up", renewals 90 days out, stale enquiries closed at 30 days (**first run closes 23**). Phase 2 (Leasing board, prospect file) not started. **On hold (Robert):** the 23 tenants without leases. Detail: `docs/leasing-flow-audit-2026-12.md` §4a.
   - **Landlord Business Surcharge Q4 is due 31 Dec 2026.**
   - Detail: `docs/leasing-audit-2026-11.md`
 

@@ -136,10 +136,10 @@ Ordered by value for effort. Items 1–7 are one working session (**Phase 1**); 
     (unit, rent, start and end dates; marked as an existing tenancy, no signing). Then rent, renewals and unit status
     work for everyone. If they're former or prospective tenants, mark them so they drop out of current lists.
 
-## 4a. Phase 1 — BUILT 2026-12-11, NOT deployed (branch `feat/leasing-handoffs`)
+## 4a. Phase 1 — BUILT 2026-12-11, DEPLOYED 2026-12-12 ~01:55 UTC (merge `2fb1cca`; Robert: "Merge it into main and deploy")
 
 Robert: "You can proceed with phase one for now." Item 10 is on hold: he is checking himself which of the 23 tenants
-are still there. Migration jag_properties **068** must be applied before the API deploy.
+are still there. Migration jag_properties **068** was applied before the API deploy (2026-12-12 00:48 UTC).
 
 | Item | What was built | Differs from the plan |
 |---|---|---|
