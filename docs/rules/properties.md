@@ -59,6 +59,22 @@ only occupancy. Reading either on its own is how a let unit stayed on the bookin
   completed EXIT checklist.
 - Marking occupancy by hand (`PATCH … is_rented`) is only for a unit with no lease on file. With one, it's a 409.
 
+### Applicant → lease goes through `leasing-handoffs.ts`; decisions are made once (2026-12-11)
+
+- An approved applicant's tenant and lease come from `setUpLeaseFromApplicationTx` / `createTenantFromApplicationTx` in
+  `routes/properties/leasing-handoffs.ts`. Both are safe to repeat (same tenant, same draft). Don't write another
+  INSERT into `prop_property_tenants` from an application: the old route made a duplicate tenant on every click.
+- Tenant reuse needs the same last-7 phone key **and** the same first name or ID number. The phone key alone is a
+  grouping aid; two people can share it.
+- `prop_lease_agreements.application_id` and `prop_enquiries.tenant_id` (migration 068) are the trail
+  enquiry → application → tenant → lease. Set them whenever one becomes the other.
+- `/decide` only changes PENDING/UNDER_REVIEW. To change a decision, `POST /applications/:id/reopen`, which is refused
+  once a lease exists for the application.
+- The daily lease check (`advanceLeaseStages`) also opens renewal notices 90 days out and closes enquiries waiting on the
+  prospect after 30 days with no contact (`closed_reason = 'NO_RESPONSE_30D'`). Anything that contacts a prospect must
+  bump `prop_enquiries.last_contact_at`, or a live conversation can be closed. Enquiries waiting on Robert
+  (APPLICATION_RECEIVED, SCREENING) are never auto-closed.
+
 ### Receipts and other hand-built HTML escape every stored value (2026-11-25)
 The rent and deposit receipts are HTML strings opened as a blob in a tab the app itself opened (`api/client.ts` `openHtml`),
 so markup inside a stored value runs with the app's origin. Tenant names come from the public application form, and payment

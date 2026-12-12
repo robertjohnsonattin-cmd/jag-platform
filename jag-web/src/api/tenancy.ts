@@ -11,6 +11,16 @@ function qs(params?: Record<string, string | number | undefined>): string {
   return s ? `?${s}` : ''
 }
 
+export interface UpcomingHandover {
+  kind: 'MOVE_IN' | 'MOVE_OUT'
+  date: string
+  lease_id: string; lease_status: string
+  property_id: string; property_name: string
+  unit_id: string; unit_number: string | null
+  tenant_id: string; tenant_name: string
+  checklist_id: string | null; checklist_completed: boolean
+}
+
 export const tenancyApi = {
   // ── Enquiries ────────────────────────────────────────────
   /**
@@ -98,6 +108,31 @@ export const tenancyApi = {
 
   createTenantFromApplication: (id: string, body: { first_name?: string; last_name?: string }) =>
     api.post<{ tenant: Record<string, unknown>; docs_copied: number }>(`/properties/applications/${id}/create-tenant`, body),
+
+  /** Undecided applications for the same unit (for the set-up dialog's "decline the others"). */
+  getOtherApplicants: (id: string) =>
+    api.get<{ id: string; full_name: string; has_phone: boolean }[]>(`/properties/applications/${id}/other-applicants`),
+
+  /**
+   * One step from an applicant to a DRAFT lease: approves if undecided, makes or
+   * reuses the tenant, marks the enquiry CONVERTED, and opens the draft (rent =
+   * unit's asking rent, deposit = one month, 1st of next month unless given).
+   * Safe to repeat — returns the same tenant and draft.
+   */
+  setUpLeaseFromApplication: (id: string, body: {
+    start_date?: string; end_date?: string | null; monthly_rent?: number; security_deposit?: number;
+    payment_due_day?: number; first_name?: string; last_name?: string;
+    notify_applicant?: boolean; decline_others?: boolean; notify_declined?: boolean;
+  }) =>
+    api.post<{
+      application: Row; tenant: Row; tenant_reused: 'APPLICATION' | 'MATCHED' | null;
+      lease: Row; lease_created: boolean; approved_now: boolean;
+      declined: { id: string; full_name: string }[]; declined_notified: number;
+    }>(`/properties/applications/${id}/set-up-lease`, body),
+
+  /** Back to UNDER_REVIEW. Refused (409 HAS_LEASE) once a lease exists for it. */
+  reopenApplication: (id: string) =>
+    api.post<Row>(`/properties/applications/${id}/reopen`, {}),
 
   /** Owner only. Blocked (409) if a tenant or deposit already links to this application. */
   deleteApplication: (id: string) =>
@@ -222,6 +257,10 @@ export const tenancyApi = {
 
   getHandoverForTenant: (tenantId: string) =>
     api.get<Row[]>(`/properties/handover${qs({ tenant_id: tenantId })}`),
+
+  /** Move-ins (signed, not yet moved in) and move-outs (on notice) due within `days`, soonest first. */
+  getUpcomingHandovers: (days = 30) =>
+    api.get<UpcomingHandover[]>(`/properties/handover/upcoming${qs({ days })}`),
 
   createHandover: (body: Row) =>
     api.post<Row>('/properties/handover', body),

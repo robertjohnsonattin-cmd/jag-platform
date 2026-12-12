@@ -1,6 +1,10 @@
-import { useState } from 'react'
+import { useState, Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
+import { LeaseStageActions, LeaseNextStep } from './LeaseStageActions'
+import { useRefreshLeaseViews } from '../../lib/leaseRefresh'
+import { AddLeaseModal } from './PropertiesPanel'
 import { propertiesApi } from '../../api/properties'
 import type { Lease } from '../../types/properties'
 import { isOccupying, leaseStageClass, useLeaseStageLabel } from '../../lib/leaseStages'
@@ -8,7 +12,10 @@ import { isOccupying, leaseStageClass, useLeaseStageLabel } from '../../lib/leas
 // Flat cross-property lease list. Consumes GET /properties/leases, which was
 // dead until Phase 1a moved it out from behind `GET /:id` — every other lease
 // route is nested under /:propertyId/leases, so there was no way to see the
-// portfolio's leases in one place.
+// portfolio's leases in one place. Since the leasing hand-offs work (2026-12)
+// it is also where leases are worked: click a row for its stage buttons
+// (LeaseStageActions, shared with the property screen), "+ New lease", and
+// ?tab=leases&focus=<lease id> opens one (from Set up lease, Renewals, Handover).
 
 const SIGNATURE_STYLES: Record<string, string> = {
   SIGNED:            'bg-green-900/40 text-green-300 border-green-700',
@@ -40,11 +47,23 @@ function daysUntil(dateStr: string): number {
   return Math.ceil((new Date(`${dateStr.slice(0, 10)}T00:00:00`).getTime() - today.getTime()) / 86_400_000)
 }
 
-export default function LeasesPanel() {
+export default function LeasesPanel({ focusId }: { focusId?: string | null } = {}) {
   const { t } = useTranslation()
   const stageLabel = useLeaseStageLabel()
+  const refresh = useRefreshLeaseViews()
+  const [, setSearchParams] = useSearchParams()
   const [propertyId, setPropertyId] = useState('')
   const [status, setStatus] = useState('')
+  const [open, setOpen] = useState<string | null>(focusId ?? null)
+  const [newLease, setNewLease] = useState(false)
+  const [newLeaseProperty, setNewLeaseProperty] = useState('')
+  // A new ?focus= (Set up lease, Renewals, Handover) opens that lease. Adjusted
+  // during render, React's pattern for state that follows a prop.
+  const [seenFocus, setSeenFocus] = useState(focusId)
+  if (focusId !== seenFocus) {
+    setSeenFocus(focusId)
+    if (focusId) setOpen(focusId)
+  }
 
   const { data: properties = [] } = useQuery({
     queryKey: ['properties', 'list'],
@@ -88,6 +107,11 @@ export default function LeasesPanel() {
           ))}
         </select>
 
+        <button onClick={() => { setNewLeaseProperty(propertyId); setNewLease(true) }}
+          className="px-3 py-1.5 text-sm bg-blue-700 hover:bg-blue-600 text-white rounded">
+          {t('tenancy.leases.newLease', '+ New lease')}
+        </button>
+
         <div className="ml-auto flex items-center gap-2 text-xs">
           <span className="px-2 py-1 rounded border bg-slate-700 text-slate-300 border-slate-600">
             {t('tenancy.leases.countTotal', '{{n}} leases', { n: leases.length })}
@@ -104,7 +128,7 @@ export default function LeasesPanel() {
       </div>
 
       <p className="text-xs text-slate-500">
-        {t('tenancy.leases.editHint', 'Read-only overview. To create or edit a lease, open its property under Portfolio → Properties → Leases.')}
+        {t('tenancy.leases.actionHint', 'Click a lease for its next step: send for signature, record the move-in payment, notice or end. For an applicant, use Applications → Set up lease instead of + New lease.')}
       </p>
 
       {/* Loading, error and empty are three different things — never one message. */}
@@ -131,14 +155,18 @@ export default function LeasesPanel() {
                 <th className="text-left px-3 py-2">{t('tenancy.leases.rent', 'Monthly rent')}</th>
                 <th className="text-left px-3 py-2">{t('tenancy.leases.leaseStatus', 'Status')}</th>
                 <th className="text-right px-3 py-2">{t('tenancy.leases.signature', 'Signature')}</th>
+                <th className="px-2 py-2" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700">
               {leases.map(l => {
                 const sig = l.signature_status ?? 'UNSIGNED'
                 const days = l.end_date ? daysUntil(l.end_date) : null
+                const isOpen = open === l.id
                 return (
-                  <tr key={l.id} className="hover:bg-slate-700/20">
+                  <Fragment key={l.id}>
+                  <tr onClick={() => setOpen(isOpen ? null : l.id)}
+                    className={`cursor-pointer hover:bg-slate-700/20 ${isOpen ? 'bg-slate-700/30' : ''}`}>
                     <td className="px-3 py-2 text-slate-100">{tenantName(l)}</td>
                     <td className="px-3 py-2 text-xs text-slate-400">
                       {l.unit_number ? `Unit ${l.unit_number}` : '—'}{l.property_name ? ` · ${l.property_name}` : ''}
@@ -164,12 +192,59 @@ export default function LeasesPanel() {
                         {t(`tenancy.leases.sig.${sig}`, sig)}
                       </span>
                     </td>
+                    <td className="px-2 py-2 text-slate-500 text-xs">{isOpen ? '▾' : '▸'}</td>
                   </tr>
+                  {isOpen && l.property_id && (
+                    <tr className="bg-slate-800/60">
+                      <td colSpan={7} className="px-3 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <LeaseStageActions lease={l} propertyId={l.property_id} />
+                        </div>
+                        <p className="text-xs text-slate-500 mt-2"><LeaseNextStep lease={l} /></p>
+                        <div className="flex flex-wrap gap-3 mt-2 text-xs">
+                          {l.application_id && (
+                            <button onClick={() => setSearchParams({ tab: 'applications', focus: String(l.application_id) }, { replace: true })}
+                              className="text-blue-400 hover:text-blue-300">{t('tenancy.leases.openApplication', 'Open application')}</button>
+                          )}
+                          {(l.status === 'SIGNED' || l.status === 'NOTICE') && (
+                            <button onClick={() => setSearchParams({ tab: 'handover' }, { replace: true })}
+                              className="text-blue-400 hover:text-blue-300">
+                              {l.status === 'SIGNED' ? t('tenancy.leases.openMoveIn', 'Move-in checklist') : t('tenancy.leases.openMoveOut', 'Move-out checklist')}
+                            </button>
+                          )}
+                          {l.phone && <span className="text-slate-500">{l.phone}</span>}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 )
               })}
             </tbody>
           </table>
         </div>
+      )}
+
+      {/* + New lease: pick the property first when the filter doesn't say which. */}
+      {newLease && !newLeaseProperty && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-sm p-6 shadow-2xl">
+            <h3 className="text-base font-semibold text-white mb-3">{t('tenancy.leases.pickProperty', 'Which property?')}</h3>
+            <select className="w-full bg-slate-700 border border-slate-600 rounded px-3 py-1.5 text-sm text-slate-100"
+              value="" onChange={e => setNewLeaseProperty(e.target.value)}>
+              <option value="">{t('common.select', 'Select…')}</option>
+              {properties.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <div className="flex justify-end mt-4">
+              <button onClick={() => setNewLease(false)} className="px-4 py-2 text-sm text-slate-400 hover:text-white">{t('common.cancel')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {newLease && newLeaseProperty && (
+        <AddLeaseModal propertyId={newLeaseProperty}
+          onClose={() => { setNewLease(false); setNewLeaseProperty('') }}
+          onCreated={refresh} />
       )}
     </div>
   )

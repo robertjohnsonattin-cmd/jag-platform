@@ -57,11 +57,16 @@ renewalsRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
       const where = conds.length ? ' AND ' + conds.join(' AND ') : '';
       const { rows: r } = await client.query(
         `SELECT rn.*, l.end_date AS lease_end_date, l.monthly_rent,
+                l.property_id, l.tenant_id, l.status AS lease_status,
+                COALESCE(pt.company_name, TRIM(CONCAT(pt.first_name, ' ', COALESCE(pt.last_name, '')))) AS tenant_name,
+                nl.status AS new_lease_status,
                 u.unit_number, p.name AS property_name,
                 (l.end_date - CURRENT_DATE) AS days_remaining
          FROM prop_renewal_notices rn
          JOIN prop_lease_agreements l ON l.id = rn.lease_id
          JOIN prop_units u ON u.id = rn.unit_id
+         LEFT JOIN prop_property_tenants pt ON pt.id = l.tenant_id
+         LEFT JOIN prop_lease_agreements nl ON nl.id = rn.new_lease_id
          LEFT JOIN prop_properties p ON p.id = u.property_id
          WHERE rn.owner_id = $1${where}
          ORDER BY l.end_date ASC LIMIT 200`,
@@ -93,7 +98,12 @@ renewalsRouter.post('/send-notices', async (req: Request, res: Response, next: N
            JOIN prop_property_tenants pt ON pt.id = l.tenant_id
            WHERE rn.owner_id = $1
              AND rn.${col} IS NULL
-             AND (l.end_date - CURRENT_DATE) BETWEEN $2 - 1 AND $2 + 1`,
+             AND (l.end_date - CURRENT_DATE) BETWEEN $2 - 1 AND $2 + 1
+             -- Stop asking once it's settled: the tenant answered, a renewal lease
+             -- exists, or the lease is no longer running (leasing-flow audit §3.6).
+             AND rn.tenant_response IS NULL AND rn.new_lease_id IS NULL
+             AND l.status = 'ACTIVE'
+             AND NOT EXISTS (SELECT 1 FROM prop_lease_agreements n WHERE n.renews_lease_id = l.id)`,
           [ownerId, days],
         );
         return rows;
@@ -186,10 +196,18 @@ renewalsRouter.post('/:id/renew', async (req: Request, res: Response, next: Next
         `SELECT rn.*, l.unit_id, l.tenant_id
          FROM prop_renewal_notices rn
          JOIN prop_lease_agreements l ON l.id = rn.lease_id
-         WHERE rn.id = $1 AND rn.owner_id = $2`,
+         WHERE rn.id = $1 AND rn.owner_id = $2
+         FOR UPDATE OF rn`,
         [id, ownerId],
       );
       if (!notice) return null;
+
+      // A second click returns the draft already made instead of a second one.
+      if (notice.new_lease_id) {
+        const { rows: [existing] } = await client.query(
+          `SELECT * FROM prop_lease_agreements WHERE id = $1`, [notice.new_lease_id]);
+        if (existing) return { new_lease: existing, notice_id: id, already: true };
+      }
 
       // The renewal is a DRAFT carrying every term of the old lease (the deposit
       // and due day used to reset to 0 and 1), linked by renews_lease_id. It

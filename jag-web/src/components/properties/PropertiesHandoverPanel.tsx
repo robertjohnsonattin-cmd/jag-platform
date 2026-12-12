@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { tenancyApi } from '../../api/tenancy'
@@ -46,11 +47,27 @@ function blankConditionItems(): ConditionItemForm[] {
   return CONDITION_CHECKLIST_ITEMS.map(item => ({ item, condition: '', notes: '' }))
 }
 
+// Date-only value: build the local date, never new Date(iso) (shifts a day in Trinidad).
+const fmtDay = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00`).toLocaleDateString('en-TT', { weekday: 'short', day: 'numeric', month: 'short' })
+
 export default function PropertiesHandoverPanel() {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [propertyId, setPropertyId] = useState('')
   const [unitId, setUnitId] = useState('')
+  const [, setSearchParams] = useSearchParams()
+  const refreshHandover = () => {
+    void qc.invalidateQueries({ queryKey: ['handover', unitId] })
+    void qc.invalidateQueries({ queryKey: ['handover-upcoming'] })
+  }
+
+  // Move-ins and move-outs in the next 30 days (leasing-flow audit §4 item 4):
+  // the tab opens on what's coming instead of an empty property/unit picker.
+  // A signed lease already has its ENTRY checklist drafted; notice drafts the EXIT one.
+  const { data: upcoming = [] } = useQuery({
+    queryKey: ['handover-upcoming'],
+    queryFn: () => tenancyApi.getUpcomingHandovers(30),
+  })
   const [showCreate, setShowCreate] = useState(false)
   const [compareId, setCompareId] = useState<string | null>(null)
   const [editConditionsId, setEditConditionsId] = useState<string | null>(null)
@@ -108,7 +125,7 @@ export default function PropertiesHandoverPanel() {
     onSuccess: () => {
       setShowCreate(false)
       setConditionItems(blankConditionItems())
-      qc.invalidateQueries({ queryKey: ['handover', unitId] })
+      refreshHandover()
     },
   })
 
@@ -116,7 +133,7 @@ export default function PropertiesHandoverPanel() {
     mutationFn: () => tenancyApi.patchHandover(editConditionsId!, {
       condition_items: editConditionItems.filter(ci => ci.condition || ci.notes),
     }),
-    onSuccess: () => { setEditConditionsId(null); qc.invalidateQueries({ queryKey: ['handover', unitId] }) },
+    onSuccess: () => { setEditConditionsId(null); refreshHandover() },
   })
 
   const openEditConditions = (cl: Record<string, unknown>) => {
@@ -133,7 +150,7 @@ export default function PropertiesHandoverPanel() {
   const signMut = useMutation({
     mutationFn: ({ id, field }: { id: string; field: 'tenant_signed' | 'manager_signed' }) =>
       tenancyApi.patchHandover(id, { [field]: true }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['handover', unitId] }),
+    onSuccess: () => refreshHandover(),
   })
 
   // Completing a checklist is what tells JAG the handover happened: Tenant 360
@@ -141,7 +158,7 @@ export default function PropertiesHandoverPanel() {
   // WhatsApp. Nothing set completed_at before, so the welcome pack never sent.
   const completeMut = useMutation({
     mutationFn: (id: string) => tenancyApi.patchHandover(id, { completed_at: new Date().toISOString() }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['handover', unitId] }),
+    onSuccess: () => refreshHandover(),
     onError: () => alert(t('tenancy.completeFailed', 'Could not mark this checklist complete.')),
   })
   const markComplete = (cl: Record<string, unknown>) => {
@@ -165,13 +182,42 @@ export default function PropertiesHandoverPanel() {
 
   const closeSigningModal = () => {
     setSigningUrls(null)
-    void qc.invalidateQueries({ queryKey: ['handover', unitId] })
+    refreshHandover()
   }
 
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
 
   return (
     <div>
+      <div className="mb-5">
+        <h4 className="text-sm font-semibold text-slate-300 mb-2">{t('tenancy.comingUp', 'Coming up (next 30 days)')}</h4>
+        {upcoming.length === 0 ? (
+          <p className="text-xs text-slate-500">{t('tenancy.comingUpNone', 'No move-ins or move-outs in the next 30 days.')}</p>
+        ) : (
+          <div className="space-y-1.5">
+            {upcoming.map(u => (
+              <div key={`${u.kind}-${u.lease_id}`}
+                className={`flex flex-wrap items-center gap-3 rounded border px-3 py-2 text-sm cursor-pointer ${unitId === u.unit_id ? 'border-blue-500 bg-slate-700' : 'border-slate-700 bg-slate-800 hover:bg-slate-700/50'}`}
+                onClick={() => { setPropertyId(u.property_id); setUnitId(u.unit_id) }}>
+                <span className={`text-xs px-2 py-0.5 rounded border ${u.kind === 'MOVE_IN' ? 'bg-green-900/50 text-green-300 border-green-700' : 'bg-orange-900/50 text-orange-300 border-orange-700'}`}>
+                  {u.kind === 'MOVE_IN' ? t('tenancy.moveIn', 'Move-in') : t('tenancy.moveOut', 'Move-out')}
+                </span>
+                <span className="text-slate-200">{fmtDay(u.date)}</span>
+                <span className="text-slate-300">{u.tenant_name}</span>
+                <span className="text-xs text-slate-400">{u.unit_number ? `Unit ${u.unit_number} · ` : ''}{u.property_name}</span>
+                <span className={`text-xs ml-auto ${u.checklist_completed ? 'text-emerald-400' : u.checklist_id ? 'text-amber-300' : 'text-red-300'}`}>
+                  {u.checklist_completed ? t('tenancy.checklistDone', 'Checklist done')
+                    : u.checklist_id ? t('tenancy.checklistDrafted', 'Checklist drafted')
+                    : t('tenancy.checklistMissing', 'No checklist yet')}
+                </span>
+                <button onClick={e => { e.stopPropagation(); setSearchParams({ tab: 'leases', focus: u.lease_id }, { replace: true }) }}
+                  className="text-xs text-blue-400 hover:text-blue-300">{t('tenancy.openLease', 'Open lease →')}</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="flex items-center gap-2 mb-4 flex-wrap">
         <select className={cls} style={{ maxWidth: 260 }}
           value={propertyId}

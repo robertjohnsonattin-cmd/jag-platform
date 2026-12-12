@@ -190,7 +190,7 @@ export default function Properties() {
       {tab === 'acquisitions' && <PipelinePanel />}
       {tab === 'tenants'      && <TenantsPanel />}
       {tab === 'doc_expiry'   && <PropertiesDocExpiryPanel />}
-      {tab === 'leases'       && <LeasesPanel />}
+      {tab === 'leases'       && <LeasesPanel focusId={focusId} />}
       {tab === 'enquiries'    && <PropertiesEnquiriesPanel focusId={focusId} />}
       {tab === 'viewings'     && <PropertiesViewingsPanel />}
       {tab === 'applications' && <PropertiesApplicationsPanel focusId={focusId} />}

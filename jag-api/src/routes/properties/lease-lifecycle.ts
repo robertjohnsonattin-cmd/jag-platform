@@ -43,6 +43,7 @@ import { createDepositTx, type CreateDepositInput, type DepositRow } from './dep
 import { TENANT_NAME_SQL } from '../../lib/tenant-lookup';
 import { CURRENT_SQL, TT_TODAY_SQL } from '../../lib/lease-stages';
 import { unlistTakenUnitsTx } from '../../lib/unit-status';
+import { draftEntryChecklistTx, createRenewalNoticesTx, closeStaleEnquiriesTx } from '../../lib/leasing-handoffs';
 
 type Row = Record<string, unknown>;
 const num = (v: unknown): number => parseFloat(String(v ?? 0));
@@ -93,6 +94,8 @@ export interface NewLease {
   late_fee_value: number;
   late_fee_grace_days: number;
   notes?: string | null;
+  /** The application this lease came from (migration 068), when set up from one. */
+  application_id?: string | null;
 }
 
 /**
@@ -107,13 +110,13 @@ export async function createLeaseTx(c: PoolClient, ownerId: string, propertyId: 
     `INSERT INTO prop_lease_agreements
        (owner_id, property_id, tenant_id, unit_id, lease_type, start_date, end_date,
         monthly_rent, security_deposit, payment_due_day, currency, status,
-        late_fee_type, late_fee_value, late_fee_grace_days, notes)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'DRAFT',$12,$13,$14,$15)
+        late_fee_type, late_fee_value, late_fee_grace_days, notes, application_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'DRAFT',$12,$13,$14,$15,$16)
      RETURNING *`,
     [
       ownerId, propertyId, b.tenant_id, b.unit_id ?? null, b.lease_type, b.start_date, b.end_date ?? null,
       b.monthly_rent, b.security_deposit, b.payment_due_day, b.currency,
-      b.late_fee_type, b.late_fee_value, b.late_fee_grace_days, b.notes ?? null,
+      b.late_fee_type, b.late_fee_value, b.late_fee_grace_days, b.notes ?? null, b.application_id ?? null,
     ],
   );
   if (b.unit_id) {
@@ -141,7 +144,7 @@ export async function createLeaseTx(c: PoolClient, ownerId: string, propertyId: 
 
 // ── Signed ───────────────────────────────────────────────────────────────────
 
-export interface SignedResult { stage: string; schedule_created: number }
+export interface SignedResult { stage: string; schedule_created: number; entry_checklist_id?: string | null }
 
 /**
  * Call in the same transaction that records the signature (Documenso
@@ -165,7 +168,9 @@ export async function markLeaseSignedTx(c: PoolClient, ownerId: string, leaseId:
   await refreshOccupancy(c, String(lease.property_id), (lease.unit_id as string | null) ?? null);
   // Let: off the booking page and out of the bot's list from now on.
   if (lease.unit_id) await unlistTakenUnitsTx(c, String(lease.unit_id));
-  return { stage, schedule_created: created };
+  // Move-in checklist drafted now, as the move-out one is on notice (leasing-flow audit §3.4).
+  const entryId = await draftEntryChecklistTx(c, lease);
+  return { stage, schedule_created: created, entry_checklist_id: entryId };
 }
 
 // ── Move-in payment ──────────────────────────────────────────────────────────
@@ -347,6 +352,10 @@ export interface StageSweepResult {
   activated: number; expired: number; holding_over: number; months_added: number;
   /** Units whose listing was switched off because they are let (lib/unit-status.ts). */
   unlisted: number;
+  /** Renewal notices opened 90 days before a lease ends (lib/leasing-handoffs.ts). */
+  renewal_notices: number;
+  /** Enquiries closed after 30 days with no contact (lib/leasing-handoffs.ts). */
+  stale_enquiries_closed: number;
 }
 
 /**
@@ -441,9 +450,14 @@ export async function advanceLeaseStages(c: PoolClient, ownerId: string): Promis
   // the unit status existed, or occupied by hand) is switched off.
   const unlisted = await unlistTakenUnitsTx(c);
 
+  // 6. Renewals start themselves 90 days out; 7. dead leads close after 30 days.
+  const renewalNotices = await createRenewalNoticesTx(c, ownerId);
+  const staleClosed = await closeStaleEnquiriesTx(c, ownerId);
+
   return {
     activated: activated.length, expired: expired.length, holding_over: holding.length,
     months_added: monthsAdded, unlisted: unlisted.length,
+    renewal_notices: renewalNotices, stale_enquiries_closed: staleClosed,
   };
 }
 

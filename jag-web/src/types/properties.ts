@@ -68,6 +68,10 @@ export interface Lease {
   notice_received_on?: string | null
   vacate_date?: string | null
   renews_lease_id?: string | null
+  /** Always present (the API returns la.*). */
+  property_id?: string
+  /** The application this lease was set up from (migration 068). */
+  application_id?: string | null
   /** Only present on GET /properties/leases?tenant_id= (the property isn't already known from context there) */
   property_name?: string
   unit_number?: string | null

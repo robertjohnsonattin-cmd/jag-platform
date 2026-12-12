@@ -123,7 +123,9 @@ describe_('lease lifecycle — jag_properties (STD-03)', () => {
 
   it('is SIGNED once signed, still not occupied and not billing', async () => {
     const r = await tx(c => markLeaseSignedTx(c, OWNER, L1));
-    expect(r).toEqual({ stage: 'SIGNED', schedule_created: 0 });
+    expect(r).toMatchObject({ stage: 'SIGNED', schedule_created: 0 });
+    // Signing drafts the move-in (ENTRY) checklist, linked to the lease (leasing-handoffs.ts).
+    expect(r.entry_checklist_id).toBeTruthy();
     expect(await rented(U(1))).toBe(false);
     expect(await months(L1)).toBe(0);
   });
@@ -239,7 +241,7 @@ describe_('lease lifecycle — jag_properties (STD-03)', () => {
     expect(r.lease.status).toBe('ACTIVE');
     expect(r.restored_periods).toBe(waivedBefore);
     expect(await months(L1, 'WAIVED')).toBe(0);
-    expect(Number((await one(`SELECT count(*) AS n FROM prop_handover_checklists WHERE lease_id = $1`, [L1])).n)).toBe(0);
+    expect(Number((await one(`SELECT count(*) AS n FROM prop_handover_checklists WHERE lease_id = $1 AND type = 'EXIT'`, [L1])).n)).toBe(0);
   });
 
   it('refuses End lease on a draft, and cancels a signed lease before move-in', async () => {

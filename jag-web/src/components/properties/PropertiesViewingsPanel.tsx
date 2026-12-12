@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { tenancyApi } from '../../api/tenancy'
 
 const STATUS_COLORS: Record<string, string> = {
@@ -14,6 +15,7 @@ const STATUS_COLORS: Record<string, string> = {
 
 export default function PropertiesViewingsPanel() {
   const { t } = useTranslation()
+  const [, setSearchParams] = useSearchParams()
   const qc = useQueryClient()
   const [statusFilter, setStatusFilter] = useState('')
   const [rescheduleId, setRescheduleId] = useState<string | null>(null)
@@ -53,6 +55,13 @@ export default function PropertiesViewingsPanel() {
               <div>
                 <p className="text-sm font-medium text-slate-200">{String(v['prospect_name'] ?? '—')}</p>
                 <p className="text-xs text-slate-400">{String(v['prospect_phone'] ?? '')} · Unit {String(v['unit_number'] ?? '—')}</p>
+                {/* Viewing → its conversation (leasing-flow audit §4 item 7) */}
+                {Boolean(v['enquiry_id']) && (
+                  <button onClick={() => setSearchParams({ tab: 'enquiries', focus: String(v['enquiry_id']) }, { replace: true })}
+                    className="text-xs text-blue-400 hover:text-blue-300">
+                    {t('tenancy.openConversation', 'Open conversation')}
+                  </button>
+                )}
                 <p className="text-xs text-slate-300 mt-1 font-mono">
                   {v['scheduled_at'] ? new Date(String(v['scheduled_at'])).toLocaleString('en-TT') : '—'}
                 </p>
